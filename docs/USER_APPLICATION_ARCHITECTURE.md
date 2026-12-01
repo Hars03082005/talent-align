@@ -87,3 +87,25 @@ The system strictly enforces the separation between empirical ML prediction, heu
    - *Question Answered*: "In what logical sequence should the user master their skill gaps?"
    - *Mechanism*: Dependency ordering from `roadmap_stage_order` config.
    - *Output*: Staged progression milestones and suggested capstone projects.
+## Hosted candidate workspace and Copilot
+
+Sites provides the signed-in visitor identity to the Worker. The candidate
+workspace and assessment routes scope D1 reads and writes to that identity.
+Apply `drizzle/0001_candidate_workspace.sql` after the saved-assessments
+migration. Browser data stays on the device until the candidate chooses an
+import. The workspace import keeps the account profile and application
+statuses when both copies contain the same record. It combines roadmap
+progress and adds browser-only jobs. Select **Save workspace to account**
+to sync the profile, jobs, and progress together. A stale revision is rejected
+and can be resolved by reloading the latest account state.
+
+For the hosted Copilot, run FastAPI behind an HTTPS origin reachable from the
+Worker. Set `TALENTALIGN_API_ORIGIN` in Sites. Set the same secret
+`TALENTALIGN_COPILOT_TOKEN` in Sites and the FastAPI runtime. The Worker
+forwards only the question and optional catalog role. The hosted chat
+workflow uses the existing LangGraph tools, retrieval, and validator. The
+answer includes the tools, citations, validation result, and whether
+deterministic synthesis ran. The Python runtime owns inference settings
+`OLLAMA_BASE_URL`, `ROUTER_MODEL`, `GENERATOR_MODEL`, and optional
+`GEMINI_API_KEY`. The Site reports unavailability when the service cannot
+be reached. The job explorer, role matches, gaps, and roadmaps run independently.

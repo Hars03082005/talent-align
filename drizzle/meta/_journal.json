@@ -8,6 +8,13 @@
       "when": 1795756500000,
       "tag": "0000_saved_assessments",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796102100000,
+      "tag": "0001_candidate_workspace",
+      "breakpoints": true
     }
   ]
 }

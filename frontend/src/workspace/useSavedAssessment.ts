@@ -18,7 +18,7 @@ function cache(key: string, result: AssessmentResult) {
   } catch { return false; }
 }
 
-type SyncState = 'checking' | 'saving' | 'account' | 'browser' | 'memory';
+type SyncState = 'checking' | 'saving' | 'account' | 'browser' | 'memory' | 'unavailable';
 
 interface AccountAssessment {
   account: string;
@@ -27,16 +27,18 @@ interface AccountAssessment {
 
 async function accountAssessment(options?: RequestInit): Promise<AccountAssessment | null> {
   const response = await fetch(endpoint, options);
-  if (!response.ok) return null;
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error('Assessment sync is unavailable.');
   const data = await response.json();
-  return typeof data.account === 'string' ? { account: data.account, result: readAssessmentResult(data.result) } : null;
+  if (typeof data.account !== 'string') throw new Error('Invalid assessment response.');
+  return { account: data.account, result: readAssessmentResult(data.result) };
 }
 
-async function sync(result: AssessmentResult, signal?: AbortSignal) {
+async function sync(account: string, result: AssessmentResult, signal?: AbortSignal) {
   try {
     return await accountAssessment({
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-TalentAlign-Account': account },
       body: JSON.stringify(result),
       signal,
     });
@@ -45,7 +47,7 @@ async function sync(result: AssessmentResult, signal?: AbortSignal) {
 
 export function useSavedAssessment(legacy: AssessmentResult | null) {
   const [account, setAccount] = useState<string | null>(null);
-  const [result, setResult] = useState(() => readCached('browser'));
+  const [result, setResult] = useState(() => hosted ? null : readCached('browser'));
   const [status, setStatus] = useState<SyncState>(hosted ? 'checking' : 'browser');
 
   useEffect(() => {
@@ -56,6 +58,7 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
         const saved = await accountAssessment({ signal: controller.signal });
         if (controller.signal.aborted) return;
         if (!saved) {
+          setResult(readCached('browser'));
           setStatus('browser');
           return;
         }
@@ -64,9 +67,9 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
         if ((local?.completedAt ?? 0) > (saved.result?.completedAt ?? 0) && local) {
           setResult(local);
           setStatus('saving');
-          const updated = await sync(local, controller.signal);
+          const updated = await sync(saved.account, local, controller.signal);
           if (controller.signal.aborted) return;
-          if (updated?.result) {
+          if (updated?.account === saved.account && updated.result) {
             cache(saved.account, updated.result);
             setResult(updated.result);
             setStatus('account');
@@ -75,16 +78,17 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
           }
           return;
         }
-        // Existing device-only results stay usable when the account has no result.
+        setResult(saved.result);
         if (saved.result) {
           cache(saved.account, saved.result);
-          setResult(saved.result);
           setStatus('account');
         } else {
           setStatus('browser');
         }
       } catch {
-        if (!controller.signal.aborted) setStatus('browser');
+        if (!controller.signal.aborted) {
+          setStatus('unavailable');
+        }
       }
     }
     void load();
@@ -92,12 +96,16 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
   }, []);
 
   async function saveAssessment(next: AssessmentResult) {
+    if (status === 'unavailable' && !account) {
+      setResult(next);
+      return;
+    }
     const localSaved = cache(account ?? 'browser', next);
     setResult(next);
     setStatus(account ? 'saving' : localSaved ? 'browser' : 'memory');
     if (!account) return;
-    const updated = await sync(next);
-    if (updated?.result) {
+    const updated = await sync(account, next);
+    if (updated?.account === account && updated.result) {
       cache(account, updated.result);
       setResult(updated.result);
       setStatus('account');
@@ -106,5 +114,12 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
     }
   }
 
-  return { result: result ?? legacy, status, saveAssessment };
+  const browserResult = readCached('browser') ?? legacy;
+  return {
+    result: account || status === 'checking' || status === 'unavailable' ? result : result ?? legacy,
+    status,
+    saveAssessment,
+    importAssessment: account && !result && browserResult ? () => saveAssessment(browserResult) : undefined,
+    retryAssessment: account && result && (status === 'browser' || status === 'memory') ? () => saveAssessment(result) : undefined,
+  };
 }

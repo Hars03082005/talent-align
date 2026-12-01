@@ -23,5 +23,6 @@ class AgentState(TypedDict):
     draft_response: Optional[str]
     final_response: Optional[str]
     validation_passed: bool
+    fallback_used: bool
     violations: List[str]
     retry_count: int

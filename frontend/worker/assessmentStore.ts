@@ -25,6 +25,9 @@ export async function assessmentStore(request: Request, env: AssessmentEnv) {
 
   try {
     if (request.method === 'PUT') {
+      if (request.headers.get('x-talentalign-account') !== userId) {
+        return reply({ error: 'The signed-in account has changed. Reload before saving.' }, 409);
+      }
       const origin = request.headers.get('origin');
       if ((origin && origin !== new URL(request.url).origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
         return reply({ error: 'Origin not allowed.' }, 403);
@@ -38,14 +41,14 @@ export async function assessmentStore(request: Request, env: AssessmentEnv) {
       let data: unknown;
       try { data = JSON.parse(text); } catch { return reply({ error: 'Invalid JSON.' }, 400); }
       const result = readAssessmentResult(data);
-      if (!result?.completedAt || result.completedAt > Date.now() + 60_000) {
+      if (!result || (result.completedAt ?? 0) > Date.now() + 60_000) {
         return reply({ error: 'Invalid assessment result.' }, 400);
       }
       await db.prepare(
         'INSERT INTO saved_assessments (user_id, result, completed_at) VALUES (?, ?, ?) ' +
         'ON CONFLICT(user_id) DO UPDATE SET result = excluded.result, completed_at = excluded.completed_at ' +
-        'WHERE excluded.completed_at >= saved_assessments.completed_at',
-      ).bind(userId, JSON.stringify(result), result.completedAt).run();
+        'WHERE excluded.completed_at > saved_assessments.completed_at',
+      ).bind(userId, JSON.stringify(result), result.completedAt ?? 0).run();
     }
     const row = await db.prepare('SELECT result FROM saved_assessments WHERE user_id = ?')
       .bind(userId).first<{ result: string }>();

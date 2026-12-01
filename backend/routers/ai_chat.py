@@ -9,9 +9,11 @@ Endpoint:
 from __future__ import annotations
 
 import json
+import os
+from secrets import compare_digest
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -43,6 +45,7 @@ class AIChatOutput(BaseModel):
     tools_used: List[str]
     citations: List[str]
     validation_passed: bool
+    fallback_used: bool = False
     intent: Optional[str]
     active_agent: Optional[str] = None
     violations: List[str] = Field(default_factory=list)
@@ -139,6 +142,7 @@ async def ai_chat_endpoint(payload: AIChatInput, db: Session = Depends(get_db)) 
         tools_used=tools_used,
         citations=citations,
         validation_passed=validation_passed,
+        fallback_used=result.get("fallback_used", False),
         intent=intent,
         active_agent=active_agent,
         violations=violations,
@@ -146,6 +150,23 @@ async def ai_chat_endpoint(payload: AIChatInput, db: Session = Depends(get_db)) 
         grounded_facts=grounded_facts,
         suggested_followups=suggested_followups,
     )
+
+
+class HostedChatInput(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    role_id: Optional[str] = Field(default=None, max_length=80)
+
+
+@router.post("/hosted-chat", response_model=AIChatOutput)
+async def hosted_chat_endpoint(
+    payload: HostedChatInput,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db),
+) -> AIChatOutput:
+    token = os.getenv("TALENTALIGN_COPILOT_TOKEN")
+    if not token or not compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+        raise HTTPException(status_code=401, detail="Service authentication required.")
+    return await ai_chat_endpoint(AIChatInput(message=payload.message, role_id=payload.role_id), db)
 
 
 # ── AI Detailed Learning Roadmap Models & Endpoint ────────────────────────────

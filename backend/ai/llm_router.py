@@ -220,7 +220,11 @@ def generate_response(
         return llm_out
 
     # Fallback response generator when local Ollama is offline
-    return _deterministic_grounded_fallback(prompt, context)
+    return GroundedFallback(_deterministic_grounded_fallback(prompt, context))
+
+
+class GroundedFallback(str):
+    """A deterministic synthesis used when generation could not run."""
 
 
 def _deterministic_grounded_fallback(prompt: str, context: Optional[str]) -> str:

@@ -1,6 +1,6 @@
 import { build } from '../frontend/node_modules/esbuild/lib/main.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { extname, join, relative, sep } from 'node:path';
 
 const folder = 'frontend/dist';
 const types = {
@@ -21,7 +21,8 @@ for (const file of await readdir(folder, { recursive: true, withFileTypes: true 
   const type = types[extension];
   if (!type) throw new Error('Unsupported asset type: ' + full);
   const binary = extension.startsWith('.woff');
-  const path = file.name === 'index.html' ? '/' : '/' + full.slice(folder.length + 1);
+  const assetPath = relative(folder, full).split(sep).join('/');
+  const path = assetPath === 'index.html' ? '/' : '/' + assetPath;
   assets[path] = { content: await readFile(full, binary ? 'base64' : 'utf8'), type, binary };
 }
 

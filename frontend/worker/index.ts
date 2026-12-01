@@ -4,6 +4,9 @@ import type { Feed } from '../src/workspace/model';
 import { serveAsset } from './assets.generated';
 import { assessmentStore } from './assessmentStore';
 import type { AssessmentEnv } from './assessmentStore';
+import { candidateStore } from './candidateStore';
+import { hostedCopilot } from './copilot';
+import type { CopilotEnv } from './copilot';
 
 const cold = snapshot as Feed;
 const MAX_AGE = 30 * 60 * 1000;
@@ -20,9 +23,11 @@ export async function marketFeed(refresh = false) {
 }
 
 export default {
-  async fetch(request: Request, env: AssessmentEnv = {}) {
+  async fetch(request: Request, env: AssessmentEnv & CopilotEnv = {}) {
     const url = new URL(request.url);
     if (url.pathname === '/api/workspace/assessment') return assessmentStore(request, env);
+    if (url.pathname === '/api/workspace/candidate') return candidateStore(request, env);
+    if (url.pathname === '/api/ai/chat') return hostedCopilot(request, env);
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
     if (url.pathname === '/api/workspace/jobs') {
       const result = await marketFeed(url.searchParams.get('refresh') === '1');

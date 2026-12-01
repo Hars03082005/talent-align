@@ -188,6 +188,9 @@ def run_multi_cutoff_backtest(
         from src.preprocessing.job_cleaning import load_all_jobs
         jobs_df = load_all_jobs(CFG)
 
+    if jobs_df.empty:
+        raise ValueError("No dated postings loaded. Restore the source exports configured in config/pipeline_config.yaml.")
+
     if embeddings is None or title_to_idx is None:
         from src.embeddings.sentence_embeddings import generate_or_load_embeddings
         unique_titles, embeddings, title_to_idx, jobs_df = generate_or_load_embeddings(jobs_df)
