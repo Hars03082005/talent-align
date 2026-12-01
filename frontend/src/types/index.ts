@@ -287,6 +287,7 @@ export interface AIChatOutput {
   tools_used: string[];
   citations: string[];
   validation_passed: boolean;
+  fallback_used?: boolean;
   intent?: string;
   active_agent?: string;
   violations?: string[];

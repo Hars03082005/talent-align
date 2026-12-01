@@ -145,3 +145,50 @@ This is the critical scientific validation of Pipeline B.
   To reproduce: python run_pipeline.py --backtest
   Config: config/pipeline_config.yaml
   Output: outputs/emerging_role_backtest.csv
+## Reproduction input audit (2026-12-01)
+
+The raw files are excluded from the GitHub checkout. The local workspace had
+the following copies, but the source registry did not record an exact
+upstream release, licence grant, or original capture timestamp for these
+files. The hashes identify these local copies only. Redistribution rights
+and point-in-time availability remain unverified.
+
+| Source | Local input | SHA-256 | Release evidence needed |
+| --- | --- | --- | --- |
+| Adzuna | `data/raw/adzuna_global_job_listings_2025.csv` | `77b64a9f44c1f9b3dbd07c2d323b8831dc0cd93b65523562604fc27d1d87a283` | Export date, applicable API terms and use grant |
+| LinkedIn postings via Kaggle | `data/raw/postings.csv` | `de33f27c8d1b226014e0cede003404e9b0acb66db718671fda9b3e3538eca6ea` | Exact Kaggle dataset, version and licence for the source export |
+| LinkedIn job skills | `data/raw/jobs/job_skills.csv` | `c81484f0f353e371e931b8302c6c1f69518dbb503363ef6f90311d11ca29b25d` | Matching release and licence for the job-skill join |
+| Naukri via Kaggle | `data/raw/naukri_com-job_sample.csv` | `7905c68c43f0cbf95048b27468e5f1bf5a02a984c26e5a758748f09f7ab96c27` | Exact Kaggle dataset, version and licence for the source export |
+
+The emergence loader uses Adzuna and sampled LinkedIn postings. It produced
+10,507 dated IT job rows and 5,166 distinct titles. The 5,999 LinkedIn rows
+were all from 2024-Q2. Adzuna counts by observed quarter were 2, 2, 60, 31,
+63, 441, 2,056 and 1,853 for 2022-Q3, 2023-Q4, 2024-Q3, 2024-Q4, 2025-Q1,
+2025-Q2, 2025-Q3 and 2025-Q4, respectively. The sparse and changing source
+coverage limits comparisons between quarters.
+
+Run `python -m src.evaluation.emerging_backtest` with the identified exports
+and the configured MiniLM encoder. On a fresh checkout the command fails
+before embedding because the two posting exports are absent. Catalog
+mapping and assessment sources are versioned under `data/mappings`,
+`data/questionnaire`, and `config`. The original report above remains
+historical. A point-in-time reproduction also needs the dated source
+snapshots or per-record availability timestamps for each cutoff.
+
+The local run completed with Python 3.13, pandas 2.3.1, NumPy 2.3.5,
+sentence-transformers 5.1.2, hdbscan 0.8.44 and
+`all-MiniLM-L6-v2` snapshot `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`.
+The cutoffs and row counts below come from the dates in the local exports.
+Each lookahead spans the two quarters immediately after the cutoff.
+
+| Cutoff | Historical rows | Outcome quarters | Outcome rows |
+| --- | ---: | --- | ---: |
+| 2024-Q3 | 6,063 | 2024-Q4 to 2025-Q1 | 94 |
+| 2024-Q4 | 6,094 | 2025-Q1 to 2025-Q2 | 504 |
+| 2025-Q1 | 6,157 | 2025-Q2 to 2025-Q3 | 2,497 |
+| 2025-Q2 | 6,598 | 2025-Q3 to 2025-Q4 | 3,909 |
+
+See the [generated historical metrics](../outputs/reports/historical_emergence_reproduction.csv).
+The first three folds each ranked one cluster and the last fold ranked four.
+Quarter-level snapshots with confirmed source availability are needed to
+verify performance as of those dates.

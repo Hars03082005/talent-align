@@ -19,7 +19,7 @@ function AssessmentSummary({ result }: { result: AssessmentResult }) {
 
 type AssessmentProps = ReturnType<typeof useSavedAssessment>;
 
-export function AssessmentPage({ result, status, saveAssessment }: AssessmentProps) {
+export function AssessmentPage({ result, status, saveAssessment, retryAssessment }: AssessmentProps) {
   const [attempt, setAttempt] = useState<ReturnType<typeof beginAssessment> | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const checking = status === 'checking';
@@ -45,14 +45,16 @@ export function AssessmentPage({ result, status, saveAssessment }: AssessmentPro
       <p>{result && !attempt ? 'Your BAIO results are ready to use in role matches.' : 'Answer 20 adaptive questions about how you approach work. Your first six answers guide the questions that follow.'}</p>
     </div>
     <section className="panel form-panel assessment-panel">
+      {status === 'unavailable' && <p role="status">Assessment sync is unavailable. Results from this attempt are available on this page.</p>}
       {checking && !result ? <p role="status">Checking for a saved assessment…</p> : result && !attempt ? <>
         <AssessmentSummary result={result} />
         <p role="status">{status === 'saving' ? 'Saved in this browser. Syncing to your account…' :
           status === 'account' ? 'Saved to your account.' :
-          status === 'memory' ? 'Available on this page. Browser storage is unavailable.' : 'Saved in this browser.'}
+          status === 'memory' || status === 'unavailable' ? 'Available on this page.' : 'Saved in this browser.'}
           {result.completedAt && ' Completed ' + new Date(result.completedAt).toLocaleDateString() + '.'}
         </p>
         <div className="form-actions">
+          {retryAssessment && <button className="button outline" type="button" onClick={() => void retryAssessment()}>Retry account sync</button>}
           <Link className="button primary" to="/matches">View role matches</Link>
           <button type="button" className="button outline" disabled={checking || status === 'saving'} onClick={() => {
             setAttempt(beginAssessment());

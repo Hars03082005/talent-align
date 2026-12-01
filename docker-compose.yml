@@ -13,6 +13,7 @@ services:
       - ROUTER_MODEL=qwen2.5:3b
       - GENERATOR_MODEL=qwen2.5:7b-instruct
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - TALENTALIGN_COPILOT_TOKEN=${TALENTALIGN_COPILOT_TOKEN:-}
     volumes:
       - ./data:/app/data
       - ./outputs:/app/outputs

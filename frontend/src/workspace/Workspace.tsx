@@ -9,6 +9,11 @@ import { AssessmentPage } from './AssessmentPage';
 import { applyAssessment, previousAssessment } from './assessmentResult';
 import { blankCandidate } from './profile';
 import { useSavedAssessment } from './useSavedAssessment';
+import { emptyCandidateState, isCandidateState } from './candidateState';
+import type { CandidateState } from './candidateState';
+import { HostedCopilot } from './HostedCopilot';
+import { SupabaseSignIn } from './SupabaseSignIn';
+import { supabaseCandidate, supabaseEnabled } from './supabaseCandidate';
 import type { Candidate, Feed, Job, Tracked, TrackerStatus } from './model';
 
 function readState<T>(key: string, fallback: T): T {
@@ -33,22 +38,126 @@ const navigation = [
   { path: '/roles', title: 'Career roles', icon: BarChart3 },
   { path: '/plan', title: 'Job action plan', icon: ListChecks },
   { path: '/saved', title: 'Saved jobs', icon: Bookmark },
+  ...(import.meta.env.MODE === 'site' ? [{ path: '/copilot', title: 'Career Copilot', icon: Brain }] : []),
 ];
 
 const builtForSites = import.meta.env.MODE === 'site';
+const candidateEndpoint = '/api/workspace/candidate';
 
-function Shell() {
+interface AccountWorkspace {
+  account: string;
+  revision: number;
+  state: CandidateState;
+}
+
+function browserState(): CandidateState {
+  return { profile: readState('profile', null), saved: readState('saved', []), progress: readState('progress', []) };
+}
+
+async function loadWorkspace(account?: string | null): Promise<AccountWorkspace | null> {
+  let value;
+  if (supabaseEnabled) {
+    if (!supabaseCandidate) throw new Error('Workspace sync is unavailable.');
+    if (!account) return null;
+    const { data, error } = await supabaseCandidate.rpc('read_candidate_workspace');
+    if (error || data?.account !== account) throw new Error('Workspace sync is unavailable.');
+    value = data;
+  } else {
+    const response = await fetch(candidateEndpoint);
+    if (response.status === 401) return null;
+    if (!response.ok) throw new Error('Workspace sync is unavailable.');
+    value = await response.json();
+  }
+  if (typeof value.account !== 'string' || !Number.isSafeInteger(value.revision) || !isCandidateState(value.state)) {
+    throw new Error('Invalid workspace response.');
+  }
+  return value;
+}
+
+function Shell({ workspace, supabaseAccount }: { workspace: AccountWorkspace | null | undefined; supabaseAccount?: string | null }) {
   const location = useLocation();
-  const [candidate, setProfile] = useStored<Candidate | null>('profile', null);
-  const assessment = useSavedAssessment(previousAssessment(candidate));
+  const [state, setState] = useState(() => workspace === null ? browserState() : workspace?.state ?? emptyCandidateState);
+  const [synced, setSynced] = useState(state);
+  const [revision, setRevision] = useState(workspace?.revision ?? 0);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState('');
+  const { profile: candidate, saved, progress } = state;
+  const setProfile = (profile: Candidate) => setState(previous => ({ ...previous, profile }));
+  const setSaved = (update: (items: Tracked[]) => Tracked[]) => setState(previous => ({ ...previous, saved: update(previous.saved) }));
+  const setProgress = (update: (items: string[]) => string[]) => setState(previous => ({ ...previous, progress: update(previous.progress) }));
+  const assessment = useSavedAssessment(previousAssessment(workspace ? browserState().profile : candidate), supabaseAccount);
   const profile = assessment.result ? applyAssessment(candidate ?? blankCandidate, assessment.result) : candidate;
-  const [saved, setSaved] = useStored<Tracked[]>('saved', []);
-  const [progress, setProgress] = useStored<string[]>('progress', []);
   const [planPath, rememberPlan] = useStored('plan', '/plan');
   const [feed, setFeed] = useState<Feed>(snapshot as Feed);
   const [loading, setLoading] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
   const title = navigation.find(item => location.pathname.startsWith(item.path))?.title ?? 'Job explorer';
+
+  useEffect(() => {
+    if (workspace !== null) return;
+    try {
+      for (const [key, value] of Object.entries(state)) localStorage.setItem('talentalign.workspace.' + key, JSON.stringify(value));
+    } catch { /* The current page retains state while browser storage is unavailable. */ }
+  }, [state, workspace]);
+
+  async function saveWorkspace() {
+    if (!workspace || syncing) return;
+    setSyncing(true);
+    setSyncError('');
+    try {
+      let result;
+      if (supabaseEnabled && supabaseCandidate) {
+        const { data, error } = await supabaseCandidate.rpc('write_candidate_workspace', {
+          expected_account: workspace.account, expected_revision: revision, candidate_state: state,
+        });
+        if (error?.code === 'PT409') throw new Error('The account or workspace changed. Reload to get the latest saved version.');
+        if (error) throw new Error('Workspace sync failed. Check your sign-in and retry.');
+        result = data;
+      } else {
+        const response = await fetch(candidateEndpoint, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'X-TalentAlign-Account': workspace.account },
+          body: JSON.stringify({ revision, state }),
+        });
+        if (response.status === 409) throw new Error('The account or workspace changed. Reload to get the latest saved version.');
+        if (!response.ok) throw new Error('Workspace sync failed. Retry to save your changes.');
+        result = await response.json();
+      }
+      if (result.account !== workspace.account || result.revision !== revision + 1) throw new Error('Could not confirm the save. Retry to verify it.');
+      setRevision(result.revision);
+      setSynced(state);
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : 'Workspace sync failed.');
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  function importBrowserState() {
+    const existing = browserState();
+    if (!isCandidateState(existing)) {
+      setSyncError('The browser workspace contains unsupported data.');
+      return;
+    }
+    const importedProfile = existing.profile && { ...existing.profile };
+    if (importedProfile) {
+      delete importedProfile.assessment;
+      delete importedProfile.assessmentInterests;
+      delete importedProfile.assessmentWorkStyles;
+    }
+    setState(previous => {
+      const knownJobs = new Set(previous.saved.map(item => item.job.id));
+      const addedJobs = existing.saved.filter(item => {
+        if (knownJobs.has(item.job.id)) return false;
+        knownJobs.add(item.job.id);
+        return true;
+      });
+      const profile = previous.profile ?? importedProfile;
+      const progress = [...new Set([...previous.progress, ...existing.progress])];
+      if (profile === previous.profile && !addedJobs.length && progress.length === previous.progress.length) return previous;
+      return { profile, saved: [...previous.saved, ...addedJobs], progress };
+    });
+  }
 
   const load = useCallback(async (force = false, signal?: AbortSignal) => {
     setLoading(true);
@@ -107,9 +216,22 @@ function Shell() {
     <div className="workspace-main">
       <header className="topbar"><div className="breadcrumbs"><button type="button" aria-label="Open navigation" aria-expanded={mobileMenu} className="icon-button mobile-menu" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={21}/></button><span>Workspace</span><ChevronRight size={15}/><strong>{title}</strong></div><div className="top-actions"><Link className="button outline top-profile" to="/profile"><CircleUserRound size={17}/>{profile ? 'Edit profile' : 'Set up profile'}</Link></div></header>
       <main id="workspace-content" className="workspace-content">
+        {builtForSites && <div className="top-actions">
+          {workspace ? <>
+            <button type="button" className="button outline" disabled={syncing || state === synced} onClick={() => void saveWorkspace()}>{syncing ? 'Saving…' : syncError ? 'Retry account save' : 'Save workspace to account'}</button>
+            <button type="button" className="button outline" onClick={importBrowserState}>Import browser workspace</button>
+            {supabaseEnabled
+              ? <button type="button" className="button outline" onClick={() => void supabaseCandidate?.auth.signOut({ scope: 'local' }).then(({ error }) => { if (error) setSyncError('Sign-out failed. Try again.'); })}>Sign out</button>
+              : <a href="/signout-with-chatgpt" target="_top">Sign out</a>}
+          </> : workspace === null
+            ? supabaseEnabled ? <Link to="/signin">Sign in to sync</Link> : <a href="/signin-with-chatgpt" target="_top">Sign in to sync</a>
+            : <span role="status">Workspace sync is unavailable. Changes are available on this page.</span>}
+        </div>}
+        {syncError && <p role="status">{syncError}</p>}
+        {location.pathname === '/assessment' && assessment.importAssessment && <button type="button" className="button outline" disabled={assessment.status === 'saving'} onClick={() => void assessment.importAssessment?.()}>Import this browser's assessment</button>}
         <Routes>
           <Route path="/jobs" element={<Jobs feed={feed} candidate={profile?.skills.length ? profile : null} tracked={saved} toggleSave={toggleSave} loading={loading} refresh={() => void load(true)} />} />
-          <Route path="/profile" element={<ProfilePage candidate={candidate} hasAssessment={Boolean(assessment.result)} save={setProfile} />} />
+          <Route path="/profile" element={<ProfilePage key={candidate ? 'saved' : 'new'} candidate={candidate} hasAssessment={Boolean(assessment.result)} save={setProfile} />} />
           <Route path="/assessment" element={<AssessmentPage {...assessment} />} />
           <Route path="/matches" element={<RoleMatchesPage candidate={profile} />} />
           <Route path="/roadmap" element={<CareerRoadmap candidate={profile} progress={progress} toggle={toggleProgress} />} />
@@ -117,6 +239,8 @@ function Shell() {
           <Route path="/roles/:id" element={<RolePage candidate={profile} />} />
           <Route path="/plan" element={new URLSearchParams(location.search).has("role") ? <Navigate replace to={"/roadmap" + location.search}/> : <PlanPage feed={feed} candidate={profile} tracked={saved} progress={progress} toggle={toggleProgress} />} />
           <Route path="/saved" element={<SavedPage tracked={saved} current={Object.fromEntries(feed.jobs.map(job => [job.id, job]))} onStatus={updateStatus} remove={id => setSaved(items => items.filter(item => item.job.id !== id))} />} />
+          {builtForSites && <Route path="/copilot" element={<HostedCopilot signedIn={Boolean(workspace)} />} />}
+          {supabaseEnabled && <Route path="/signin" element={supabaseAccount ? <Navigate to="/jobs" replace /> : <SupabaseSignIn />} />}
           <Route path="*" element={<Navigate to="/jobs" replace />} />
         </Routes>
       </main>
@@ -125,5 +249,31 @@ function Shell() {
 }
 
 export function Workspace() {
-  return <BrowserRouter><Shell /></BrowserRouter>;
+  const [supabaseAccount, setSupabaseAccount] = useState<string | null | undefined>(undefined);
+  const [connection, setConnection] = useState<{ loading: boolean; account?: string | null; workspace?: AccountWorkspace | null }>({
+    loading: builtForSites || supabaseEnabled, workspace: builtForSites || supabaseEnabled ? undefined : null,
+  });
+  useEffect(() => {
+    if (!supabaseEnabled) return;
+    if (!supabaseCandidate) {
+      setSupabaseAccount(null);
+      return;
+    }
+    const { data } = supabaseCandidate.auth.onAuthStateChange((_event, session) => {
+      setSupabaseAccount(session?.user.id ?? null);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+  useEffect(() => {
+    if ((!builtForSites && !supabaseEnabled) || (supabaseEnabled && supabaseAccount === undefined)) return;
+    let active = true;
+    void loadWorkspace(supabaseAccount).then(workspace => {
+      if (active) setConnection({ loading: false, workspace, account: supabaseAccount });
+    }).catch(() => {
+      if (active) setConnection({ loading: false, account: supabaseAccount });
+    });
+    return () => { active = false; };
+  }, [supabaseAccount]);
+  if (connection.loading || (supabaseEnabled && connection.account !== supabaseAccount)) return <p role="status">Loading career workspace…</p>;
+  return <BrowserRouter><Shell key={supabaseAccount ?? 'browser'} workspace={connection.workspace} supabaseAccount={supabaseAccount} /></BrowserRouter>;
 }

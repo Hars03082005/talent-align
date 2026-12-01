@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from backend.ai.agents.advisor_agent import build_advisor_prompt, gather_ml_context, resolve_role_id
 from backend.ai.graph.state import AgentState
-from backend.ai.llm_router import classify_intent, generate_response
+from backend.ai.llm_router import GroundedFallback, classify_intent, generate_response
 from backend.mcp.client_adapter import mcp_client
 from backend.ai.validator import validate_ai_response
 from backend.ai.tools.ml_tools import get_user_profile
@@ -122,6 +122,7 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
 
         draft = generate_response(prompt=prompt, context=context_str)
         return {
+            "fallback_used": isinstance(draft, GroundedFallback),
             "active_agent": "Career Advisor Agent",
             "ml_context": ml_ctx,
             "rag_chunks": rag_chunks,
@@ -174,6 +175,7 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
 
         draft = generate_response(prompt=prompt, context=context_str)
         return {
+            "fallback_used": isinstance(draft, GroundedFallback),
             "active_agent": "Resume Intelligence Agent",
             "ml_context": {"role_name": role_name, "missing_skills": missing_skills},
             "rag_chunks": rag_chunks,
@@ -224,6 +226,7 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
 
         draft = generate_response(prompt=prompt, context=context_str)
         return {
+            "fallback_used": isinstance(draft, GroundedFallback),
             "active_agent": "Skill Development Agent",
             "ml_context": {"role_name": role_name, "missing_skills": missing_skills},
             "rag_chunks": rag_chunks,
@@ -318,6 +321,7 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
         return {
             "draft_response": corrected,
             "final_response": corrected,
+            "fallback_used": state.get("fallback_used", False) or isinstance(corrected, GroundedFallback) or not re_val.passed,
             "validation_passed": re_val.passed,
             "violations": re_val.violations,
             "retry_count": retry_count,

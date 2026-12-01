@@ -35,6 +35,7 @@ try {
   globalThis.fetch = async () => new Response(null, { status: 503 });
   const fallback = await (await site.fetch(new Request(origin + '/api/workspace/jobs?refresh=1'))).json();
   assert.equal(fallback.status, 'snapshot');
+  assert.equal(fallback.checked, live.checked);
   assert.equal(fallback.unavailable.length, 8);
   assert.equal(fallback.jobs[0].title, 'Software Engineer');
 } finally {
@@ -59,7 +60,7 @@ const path = origin + '/api/workspace/assessment';
 const user = id => ({ 'oai-authenticated-user-id': id });
 const put = (id, result, extraHeaders = {}) => site.fetch(new Request(path, {
   method: 'PUT',
-  headers: { ...user(id), 'Content-Type': 'application/json', ...extraHeaders },
+  headers: { ...user(id), 'Content-Type': 'application/json', 'X-TalentAlign-Account': id, ...extraHeaders },
   body: JSON.stringify(result),
 }), env);
 const get = id => site.fetch(new Request(path, { headers: user(id) }), env);
@@ -69,12 +70,68 @@ const later = { ...earlier, completedAt: earlier.completedAt + 1, vector: [.2, .
 assert.equal((await site.fetch(new Request(path), env)).status, 401);
 assert.equal((await site.fetch(new Request(path, { headers: user('alice') }))).status, 503);
 assert.equal((await put('alice', earlier, { Origin: 'https://example.org' })).status, 403);
+assert.equal((await put('bob', earlier, { 'X-TalentAlign-Account': 'alice' })).status, 409);
 assert.equal((await put('alice', { ...earlier, vector: [] })).status, 400);
 assert.deepEqual((await (await put('alice', earlier)).json()).result, earlier);
 assert.equal((await get('alice')).headers.get('cache-control'), 'private, no-store');
 assert.deepEqual((await (await get('alice')).json()).result, earlier);
 assert.equal((await (await get('bob')).json()).result, null);
+const legacy = { ...earlier, completedAt: null };
+assert.deepEqual((await (await put('bob', legacy)).json()).result, legacy);
+assert.deepEqual((await (await put('bob', later)).json()).result, later);
 assert.deepEqual((await (await put('alice', later)).json()).result, later);
 assert.deepEqual((await (await put('alice', earlier)).json()).result, later);
+assert.deepEqual((await (await put('alice', { ...later, vector: earlier.vector })).json()).result, later);
+const candidatePath = origin + '/api/workspace/candidate';
+const candidateGet = id => site.fetch(new Request(candidatePath, { headers: user(id) }), env);
+const candidatePut = (id, revision, state, expected = id) => site.fetch(new Request(candidatePath, {
+  method: 'PUT',
+  headers: { ...user(id), 'Content-Type': 'application/json', 'X-TalentAlign-Account': expected },
+  body: JSON.stringify({ revision, state }),
+}), env);
+assert.equal((await candidateGet('alice')).status, 503);
+database.exec(await readFile('drizzle/0001_candidate_workspace.sql', 'utf8'));
+const state = { profile: null, saved: [], progress: ['phase-1'] };
+assert.equal((await site.fetch(new Request(candidatePath), env)).status, 401);
+assert.equal((await candidatePut('alice', 0, state, 'bob')).status, 409);
+assert.equal((await candidatePut('alice', 0, { ...state, saved: [null] })).status, 400);
+assert.equal((await candidatePut('alice', 0, state)).status, 200);
+assert.equal((await candidatePut('alice', 0, state)).status, 200);
+assert.equal((await candidatePut('alice', 0, { ...state, progress: [] })).status, 409);
+assert.deepEqual(await (await candidateGet('alice')).json(), { account: 'alice', revision: 1, state });
+assert.deepEqual((await (await candidateGet('bob')).json()).state.progress, []);
+assert.equal((await candidatePut('alice', 1, { ...state, progress: [] })).status, 200);
+assert.deepEqual((await (await get('alice')).json()).result, later);
+const readOnly = { ...env, TALENTALIGN_D1_READ_ONLY: '1' };
+assert.equal((await site.fetch(new Request(candidatePath, { headers: user('alice') }), readOnly)).status, 200);
+assert.equal((await site.fetch(new Request(candidatePath, { method: 'PUT', headers: user('alice') }), readOnly)).status, 503);
+assert.equal((await site.fetch(new Request(path, { headers: user('alice') }), readOnly)).status, 200);
+assert.equal((await site.fetch(new Request(path, { method: 'PUT', headers: user('alice') }), readOnly)).status, 503);
 database.close();
-console.log('Assessment account persistence, isolation, and retake updates passed.');
+console.log('Assessment and candidate persistence, migration, retries, stale writes, and account isolation passed.');
+
+const copilotRequest = headers => new Request(origin + '/api/ai/chat', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', ...headers },
+  body: JSON.stringify({ message: 'Explain this catalog role', user_id: 'ignored' }),
+});
+assert.equal((await site.fetch(copilotRequest({}))).status, 401);
+assert.equal((await site.fetch(copilotRequest(user('alice')))).status, 503);
+try {
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url.href, 'https://service.example/ai/hosted-chat');
+    assert.equal(options.headers.Authorization, 'Bearer test-service-token');
+    assert.equal(options.redirect, 'error');
+    assert.deepEqual(JSON.parse(options.body), { message: 'Explain this catalog role' });
+    return Response.json({ answer: 'Test response', tools_used: [], citations: [], validation_passed: false, fallback_used: true });
+  };
+  const served = await site.fetch(copilotRequest(user('alice')), {
+    TALENTALIGN_API_ORIGIN: 'https://service.example',
+    TALENTALIGN_COPILOT_TOKEN: 'test-service-token',
+  });
+  assert.equal(served.status, 200);
+  assert.equal((await served.json()).fallback_used, true);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log('Copilot request forwarding and unavailable state checks passed.');

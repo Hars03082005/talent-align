@@ -185,3 +185,30 @@ and ensures the model learns relative demand rather than absolute counts.
   To reproduce validation: run python run_pipeline.py --known-only
   Config: config/pipeline_config.yaml (all paths relative to project root)
   Random seed: 42 (set in config)
+# Reproduction from the audited feature panel
+
+On 2026-12-01 the chronological evaluation reproduced the six-month results
+from GitHub baseline `fb66a54300932530951092bb05d20176b0d8866c`.
+This is a historical feature-panel evaluation. The raw inputs and their original
+publication or collection timestamps have yet to be independently verified.
+
+```sh
+python scripts/train_models.py --horizon 6 --output release-evaluation
+python scripts/train_models.py --horizon 12 --output release-evaluation
+```
+
+- Input `data/features/master_role_month_features.csv`, SHA-256
+  `2ac23126fa17fb197be3827b158de40782f40e9c1a408216d9e8aa51c44b2d5b`.
+  936 rows, 39 roles, feature months November 2023 through October 2025.
+- Python 3.13, pandas 2.3.1, NumPy 2.3.5, LightGBM 4.6.0.
+- Six-month test feature months ran from July 2024 through April 2025.
+  Each fold had 39 test rows, with 78 to 429 training rows. The most recent
+  permitted training outcome was strictly before each test feature month.
+  The last scored outcome month was October 2025.
+- Mean absolute error was 23.559 bps for lag-one persistence, 30.617 bps for
+  LightGBM lags, and 30.874 bps for LightGBM lags plus momentum.
+  See [fold metrics](../outputs/reports/audited_folds_6m.csv) and
+  [comparison](../outputs/reports/audited_comparison_6m.csv).
+- The twelve-month command exited with “Insufficient observed labels for a
+  chronological evaluation at this horizon.” Twelve-month model accuracy remains
+  unverified. Existing published forecast artifacts are historical.
