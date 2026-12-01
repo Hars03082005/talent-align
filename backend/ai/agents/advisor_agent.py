@@ -16,15 +16,24 @@ from sqlalchemy.orm import Session
 from backend.ai.llm_router import generate_response
 from backend.ai.rag.retriever import retrieve_chunks
 from backend.ai.tools.ml_tools import (
-    get_role_details_and_shap,
     get_role_matches,
-    get_skill_gap_and_roadmap,
     get_user_profile,
 )
 from backend.ai.validator import validate_ai_response
 from backend.data_loader import build_role_index, get_role_by_id, get_role_by_name
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_role_id(query: str, role_id: Optional[str] = None) -> Optional[str]:
+    if role_id:
+        role = get_role_by_id(role_id) or get_role_by_name(role_id)
+        return role["role_id"] if role else None
+    matches = [
+        role for key, role in build_role_index().items()
+        if not key.startswith("name:") and role.get("role_name") and role["role_name"].casefold() in query.casefold()
+    ]
+    return max(matches, key=lambda role: len(role["role_name"]))["role_id"] if matches else None
 
 
 def gather_ml_context(
@@ -43,17 +52,7 @@ def gather_ml_context(
     tools_used: List[str] = []
     citations: List[str] = []
 
-    # Detect role name or role_id from query if not explicitly passed
-    detected_role_id = role_id
-    if not detected_role_id:
-        idx = build_role_index()
-        q_lower = query.lower()
-        for key, r in idx.items():
-            if not key.startswith("name:"):
-                r_name = str(r.get("role_name", "")).lower()
-                if r_name and r_name in q_lower:
-                    detected_role_id = r.get("role_id")
-                    break
+    detected_role_id = resolve_role_id(query, role_id)
 
     # 1. User Profile Tool
     user_skills: List[str] = []
@@ -74,18 +73,21 @@ def gather_ml_context(
             citations.append(f"[Role Recommendations: Session {session_id}]")
 
     # 3. Role Details & SHAP Tool
-    target_role = detected_role_id or "ROLE_001"
-    role_info = get_role_details_and_shap(target_role)
-    if role_info:
+    target_role = detected_role_id
+    from backend.mcp.client_adapter import mcp_client
+
+    role_info = mcp_client.call_sync("get_role_forecast_and_shap", role_id=target_role) if target_role else None
+    if role_info and not role_info.get("error"):
         context["target_role_info"] = role_info
-        tools_used.append("get_role_details_and_shap")
+        tools_used.append("get_role_forecast_and_shap")
         citations.append(f"[Role Catalog: {role_info.get('role_id')}]")
         if role_info.get("shap_drivers"):
             citations.append("[SHAP Driver Analysis]")
 
     # 4. Skill Gap & Roadmap Tool
-    if intent in ["roadmap_help", "readiness_check", "career_comparison"] or detected_role_id:
-        gap_data = get_skill_gap_and_roadmap(user_skills, target_role)
+    if target_role and "user_profile" in context:
+        gap_data = mcp_client.call_sync("get_baseline_roadmap", user_skills=user_skills, role_id=target_role)
+        tools_used.append("get_baseline_roadmap")
         if gap_data.get("data_available"):
             context["skill_gap_and_roadmap"] = gap_data
             tools_used.append("get_skill_gap_and_roadmap")
@@ -120,13 +122,16 @@ def build_advisor_prompt(
             shap_pos = ", ".join([d.get("description", "") for d in ri["shap_drivers"]["top_positive_drivers"][:3]])
 
         context_sections.append(
-            f"Role Intelligence for {ri.get('role_name')} ({ri.get('role_id')}):\n"
-            f"- 6M Demand Forecast: {ri.get('forecast_6m_bps')} bps ({ri.get('growth_pct_6m')}% growth)\n"
-            f"- 12M Demand Forecast: {ri.get('forecast_12m_bps')} bps ({ri.get('growth_pct_12m')}% growth)\n"
+            f"Historical research estimates for {ri.get('role_name')} ({ri.get('role_id')}):\n"
+            f"- Six-month forecast (bps): {ri.get('forecast_6m_bps')}; growth (%): {ri.get('growth_pct_6m')}\n"
+            f"- Twelve-month forecast (bps): {ri.get('forecast_12m_bps')}; growth (%): {ri.get('growth_pct_12m')}\n"
             f"- Growth Tier: {ri.get('growth_tier')}, Confidence: {ri.get('confidence_label')}\n"
             f"- Required Core Skills: {', '.join(ri.get('required_skills', []))}\n"
             f"- Frontier Emerging Skills: {', '.join(ri.get('frontier_skills', []))}\n"
-            f"- Market Growth Drivers (SHAP): {shap_pos}"
+            f"- Market Growth Drivers (SHAP): {shap_pos}\n"
+            f"- Technology maturity (project mapping): {ri.get('hype_cycle_stage')}. "
+            f"Estimated time to plateau: {ri.get('years_to_plateau')}. Risk: {ri.get('career_risk_profile')}. "
+            f"{ri.get('maturity_rationale') or ''}"
         )
 
     if "role_matches" in ml_context:
@@ -158,7 +163,9 @@ def build_advisor_prompt(
         f"MANDATORY RULES:\n"
         f"1. Use ONLY the metrics, numbers (% / bps), and skills listed above.\n"
         f"2. Cite your sources using bracket tags: {', '.join(citations)}.\n"
-        f"3. Provide 2-3 concrete project ideas for any missing skills.\n\n"
+        f"3. Compare roles only when structured forecast data for each is present. If one role is available, say so.\n"
+        f"4. Use role identifiers only as copied from evidence. Describe forecasts as historical estimates, not current projections. Treat None as unavailable.\n"
+        f"5. Give a concrete next step when the evidence supports it.\n\n"
         f"Candidate Query: {query}"
     )
 

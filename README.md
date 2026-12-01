@@ -54,11 +54,17 @@ RAW LABOR MARKET DATA (Adzuna + LinkedIn + Naukri + O*NET + ESCO)
 | **Pipeline B (SBERT + HDBSCAN)** | Unsupervised semantic clustering (`all-MiniLM-L6-v2`) + Holt-Damped forecasting |
 | **Agentic AI Copilot** | 4-Agent LangGraph Supervisor (*Career Advisor*, *Resume Intelligence*, *Skill Development*, *Job Intelligence*) with `SqliteSaver` memory & output validator |
 | **Hybrid RAG** | Dense SentenceTransformers + Sparse BM25 + Cross-Encoder re-ranking over curated role, SHAP, roadmap & Gartner chunks |
-| **MCP Integration** | Standardized Model Context Protocol server (`backend/mcp/server.py`) via `fastmcp` |
+| **MCP Integration** | The self-hosted LangGraph workflows call registered evidence tools through the FastMCP in-process client. The same server can run over stdio for an external client. |
 | **Resume Parser** | `PyMuPDF` text extraction + Ollama Qwen 2.5 structured parsing filtered against canonical skill taxonomy |
 | **Application Database** | **SQLite + SQLAlchemy ORM** (`data/application/career_recommendation.db` & `langgraph_checkpoints.db`) |
 | **Modern Frontend** | **React 18 + TypeScript + Vite + Tailwind CSS + Recharts** (`frontend/src/`) |
-| **Automated Tests** | **62/62 Pytest tests passing** (`tests/`) + clean `tsc && vite build` |
+| **Automated Tests** | Pytest covers the Python workflow and the `scripts/validate_*` scripts cover the hosted build and candidate workflow. |
+
+### Evidence status
+
+The published role catalog contains historical forecast estimates. Earlier model comparison, ablation, and detection lead-time summaries are legacy artifacts with unresolved provenance or validation defects. Use `python -m scripts.train_models` for the measured six-month temporal benchmark. The evaluator excludes unavailable labels, compares monthly rankings, and writes separate output. It leaves the historical serving catalog intact and excludes cross-sectional features whose availability at the historical cutoffs cannot be established. The checked-in panel cannot support a 12-month walk-forward benchmark under the same policy. A measured emergence backtest requires dated raw job records, which the repository does not bundle.
+
+The Python job collector and hosted Worker share `config/employer_boards.json`. The Python collector records partial failures and expires verified listings that disappear from a board after a successful refresh. The hosted feed uses its own live response and a timestamped snapshot fallback. The Python job agent queries the collected records over MCP, while the RAG index embeds the curated career corpus. Public account sync uses the hosting platform. Run the FastAPI and local MCP services in a trusted environment, since their candidate endpoints do not implement application-level account authentication.
 
 ---
 
@@ -132,7 +138,7 @@ python run_pipeline.py --validate-only    # Leakage tests + assertions
 python run_pipeline.py --shap-only        # SHAP explanations only
 python run_pipeline.py --dashboard        # Regenerate HTML dashboard
 
-# Run backend test suite (62 tests)
+# Run backend test suite
 pytest tests/ -q
 
 # Build production React bundle
@@ -191,7 +197,7 @@ talent-align/
 ├── outputs/                    # Forecasts, SHAP explanations & evaluation reports
 ├── scripts/                    # Preprocessing, leakage audit & training scripts
 ├── src/                        # Core ML modules (clustering, forecasting, SHAP, recommendation)
-├── tests/                      # 62 automated unit & integration tests
+├── tests/                      # Automated unit & integration tests
 ├── Dockerfile
 ├── docker-compose.yml
 ├── requirements.txt

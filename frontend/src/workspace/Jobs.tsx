@@ -25,7 +25,7 @@ export function SkillTags({ list, variant = '', marker = false }: { list: string
 
 export function JobDetail({ job, candidate, saved, toggle }: { job: Job; candidate: Candidate | null; saved: boolean; toggle: () => void }) {
   const evidence = job.skills.length > 0;
-  const fit = candidate && evidence ? jobFit(job, candidate) : null;
+  const fit = candidate?.skills.length && evidence ? jobFit(job, candidate) : null;
   const eligibleLevel = candidate && job.level !== 'Unspecified' && job.level !== candidate.level;
   const date = job.published || job.updated;
   return <article className="panel job-detail" aria-label="Selected job">
@@ -46,7 +46,7 @@ export function JobDetail({ job, candidate, saved, toggle }: { job: Job; candida
           </details>
         </> : <>
           <div className="fit-top"><span className="feature-icon"><Target size={22} /></span><div><h4>{evidence ? 'See your fit' : 'Limited skill evidence'}</h4><p>{evidence ? job.skills.length + ' required skills found in this posting.' : 'No required technical skills could be reliably extracted.'}</p></div></div>
-          {!candidate && <Link to="/profile" className="text-link">Set up your profile <ChevronRight size={15} /></Link>}
+          {evidence && !candidate?.skills.length && <Link to="/profile" className="text-link">Add your skills <ChevronRight size={15} /></Link>}
         </>}
       </section>
       {fit ? <>
@@ -83,7 +83,7 @@ export function Jobs({ feed, candidate, tracked, toggleSave, loading, refresh }:
       (level === 'All levels' || job.level === level) &&
       terms.every(term => [job.title, job.company, job.location, ...job.skills, ...job.preferred].join(' ').toLowerCase().includes(term))
     )).sort((a, b) => {
-      if (candidate && sort === 'Recommended') {
+      if (candidate?.skills.length && sort === 'Recommended') {
         const left = a.skills.length ? jobFit(a, candidate).score : -1;
         const right = b.skills.length ? jobFit(b, candidate).score : -1;
         if (left !== right) return right - left;
@@ -133,7 +133,7 @@ export function Jobs({ feed, candidate, tracked, toggleSave, loading, refresh }:
         <div className="results-bar"><span><strong>{results.length}</strong> {results.length === 1 ? 'result' : 'results'}</span><Select label="Sort job listings" value={sort} options={['Recommended', 'Newest', 'Company']} onChange={setSort} /></div>
         <div className="job-list">
           {results.slice(0, limit).map(item => {
-            const score = candidate && item.skills.length ? Math.round(jobFit(item, candidate).score) : null;
+            const score = candidate?.skills.length && item.skills.length ? Math.round(jobFit(item, candidate).score) : null;
             const current = item.id === job?.id;
             return <button type="button" className={'job-card panel ' + (current ? 'active' : '')} aria-pressed={current} key={item.id} onClick={() => {
               setSelected(item.id);

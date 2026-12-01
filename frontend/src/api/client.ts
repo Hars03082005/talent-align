@@ -175,6 +175,14 @@ export const api = {
     });
   },
 
+  async removeJobApplication(userId: string, jobId: string): Promise<void> {
+    await fetchJSON(`/jobs/saved/${encodeURIComponent(userId)}/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+  },
+
+  async getRoleStress(roleId: string): Promise<{antifragility_score: number; skills: {skill: string; shock_risk: number}[]}> {
+    return fetchJSON(`/roles/${encodeURIComponent(roleId)}/stress-test`);
+  },
+
   async getSavedJobs(userId: string): Promise<any[]> {
     return fetchJSON<any[]>(`/jobs/saved/${userId}`);
   },

@@ -125,6 +125,9 @@ def load_adzuna_it_jobs(cfg: dict) -> pd.DataFrame:
     """
     path = BASE / cfg["paths"]["raw_adzuna"]
     logger.info(f"Loading Adzuna from {path} ...")
+    if not path.is_file():
+        logger.warning("Adzuna source file is missing: %s", path)
+        return pd.DataFrame()
 
     chunks = []
     reader = pd.read_csv(
@@ -231,7 +234,10 @@ def load_all_jobs(cfg: dict, include_linkedin: bool = True) -> pd.DataFrame:
         if len(lk):
             dfs.append(lk)
 
-    combined = pd.concat([d for d in dfs if len(d)], ignore_index=True)
+    available = [frame for frame in dfs if not frame.empty]
+    if not available:
+        return pd.DataFrame()
+    combined = pd.concat(available, ignore_index=True)
     logger.info(f"Combined IT jobs: {len(combined):,} rows | {combined['clean_title'].nunique():,} unique titles")
     return combined
 

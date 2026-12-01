@@ -9,6 +9,8 @@ All numerical data and recommendations come strictly from these tools.
 from __future__ import annotations
 
 import json
+
+import numpy as np
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -97,21 +99,24 @@ def get_role_matches(session_id: str, db: Session) -> List[Dict[str, Any]]:
 
     # 2. If session exists but no snapshots, compute via RoleMatcher
     db_session = repo.get_assessment_session(db, session_id)
-    if db_session:
+    if db_session and db_session.completed_at:
         user = repo.get_user(db, db_session.user_id)
         if user:
             answers = [
                 {
                     "question_id": a.question_id,
-                    "selected_option_index": a.selected_option_index,
-                    "stage": a.stage,
-                    "dimension_weights": a.get_dimension_weights(),
+                    "answer_index": a.selected_option_index,
+                    "answer_text": a.selected_option_text,
                 }
                 for a in db_session.answers
             ]
             profile_dict = build_user_profile(
-                user_id=user.id,
+                user_vector=np.array(db_session.get_raw_vector()),
                 answers=answers,
+                experience_level=db_session.experience_level or user.experience_level or "",
+                education=db_session.education or user.education or "",
+                degree_stream=db_session.degree_stream or user.degree_stream or "",
+                total_questions=db_session.total_questions,
                 declared_skills=user.get_declared_skills(),
                 declared_interests=user.get_declared_interests(),
             )
@@ -174,6 +179,10 @@ def get_role_details_and_shap(role_id_or_name: str) -> Optional[Dict[str, Any]]:
         "required_skills": role.get("required_skills", []),
         "frontier_skills": role.get("frontier_skills", []),
         "shap_drivers": shap_drivers,
+        "hype_cycle_stage": role.get("hype_cycle_stage"),
+        "years_to_plateau": role.get("years_to_plateau"),
+        "career_risk_profile": role.get("career_risk_profile"),
+        "maturity_rationale": role.get("maturity_rationale"),
     }
 
 

@@ -23,6 +23,7 @@ from backend.data_loader import (
     sanitize_role_name,
 )
 from backend.ai.rag.retriever import retrieve_chunks
+from backend.ai.tools.ml_tools import get_role_details_and_shap, get_skill_gap_and_roadmap
 from backend.database import SessionLocal
 from backend import db_repository as repo
 from backend.jobs.matcher import compute_job_match
@@ -56,22 +57,11 @@ def get_role_catalog() -> List[Dict[str, Any]]:
 @mcp.tool()
 def get_role_forecast_and_shap(role_id: str) -> Dict[str, Any]:
     """Retrieve 6M/12M demand forecasts and SHAP market driver explanations for a role."""
-    role = get_role_by_id(role_id) or get_role_by_name(role_id)
-    if not role:
+    details = get_role_details_and_shap(role_id)
+    if details is None:
         return {"error": f"Role '{role_id}' not found in catalog."}
-
-    return {
-        "role_id": role.get("role_id"),
-        "role_name": sanitize_role_name(role.get("role_id", ""), role.get("role_name", "")),
-        "source_type": role.get("source_type"),
-        "forecast_6m_bps": role.get("forecast_6m_bps"),
-        "forecast_12m_bps": role.get("forecast_12m_bps"),
-        "growth_pct_6m": role.get("growth_pct_6m"),
-        "confidence_label": role.get("confidence_label"),
-        "shap_top_drivers": role.get("shap_top_drivers", []),
-        "required_skills": role.get("required_skills", []),
-        "frontier_skills": role.get("frontier_skills", []),
-    }
+    role = get_role_by_id(details["role_id"])
+    return {**details, "shap_top_drivers": (role or {}).get("shap_top_drivers", [])}
 
 
 @mcp.tool()
@@ -151,7 +141,7 @@ def search_matching_jobs(
                     "work_mode": j.work_mode,
                     "location": j.location,
                 },
-            )
+            ) if user_skills and j.get_required_skills() else {"match_score": None, "matched_skills": [], "missing_skills": []}
             results.append({
                 "id": j.id,
                 "title": j.title,
@@ -167,7 +157,7 @@ def search_matching_jobs(
                 "missing_skills": match_res["missing_skills"],
             })
 
-        results.sort(key=lambda x: x["match_score"], reverse=True)
+        results.sort(key=lambda x: x["match_score"] if x["match_score"] is not None else -1, reverse=True)
         return results
 
 
@@ -243,12 +233,10 @@ def get_user_skill_gap(role_id: str, user_skills: List[str]) -> Dict[str, Any]:
 @mcp.tool()
 def get_baseline_roadmap(role_id: str, user_skills: List[str]) -> Dict[str, Any]:
     """Generate deterministic 3-phase learning roadmap for a role."""
-    role = get_role_by_id(role_id) or get_role_by_name(role_id)
-    if not role:
-        return {"error": f"Role '{role_id}' not found."}
-
-    gap = compute_skill_gap(role, user_skills)
-    return generate_roadmap(role, gap)
+    result = get_skill_gap_and_roadmap(user_skills, role_id)
+    if not result["data_available"]:
+        return result
+    return {**result["roadmap"], **result}
 
 
 if __name__ == "__main__":

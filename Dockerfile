@@ -7,6 +7,8 @@
 FROM node:22-slim AS frontend-builder
 WORKDIR /app/frontend
 
+COPY config/ /app/config/
+COPY backend/questionnaire.json /app/backend/questionnaire.json
 COPY frontend/package*.json ./
 RUN npm ci
 
@@ -35,6 +37,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy backend application, ML source, and data
 COPY backend/ ./backend/
+COPY config/ ./config/
+COPY frontend/src/workspace/catalog.generated.json ./frontend/src/workspace/catalog.generated.json
 COPY src/ ./src/
 COPY data/ ./data/
 COPY outputs/ ./outputs/

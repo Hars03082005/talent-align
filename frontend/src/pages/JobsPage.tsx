@@ -20,8 +20,8 @@ interface JobListing {
   posted_at: string;
   required_skills: string[];
   preferred_skills: string[];
-  match_score?: number;
-  matched_skills?: string[];
+  match_score?: number | null;
+  matching_skills?: string[];
   missing_skills?: string[];
   canonical_role_id?: string;
 }
@@ -53,7 +53,7 @@ const workModeBadge: Record<string, string> = {
 };
 
 const relativeDate = (iso: string) => {
-  if (!iso) return 'Recently';
+  if (!iso) return 'Date unavailable';
   const diff = Date.now() - new Date(iso).getTime();
   const days = Math.floor(diff / 86400000);
   if (days === 0) return 'Today';
@@ -71,10 +71,10 @@ const JobCard: React.FC<{
   saving: boolean;
 }> = ({ job, saved, onSave, saving }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const score = Math.round((job.match_score ?? 0) * 100);
-  const matchedSkills = job.matched_skills ?? [];
+  const score = job.match_score == null ? null : Math.round(job.match_score);
+  const matchedSkills = job.matching_skills ?? [];
   const missingSkills = (job.missing_skills ?? []).slice(0, 5);
-  const wm = job.work_mode ?? 'On-site';
+  const wm = job.work_mode ?? 'Unspecified';
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5 hover:border-slate-300 hover:shadow-sm transition-all">
@@ -85,7 +85,7 @@ const JobCard: React.FC<{
             <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${workModeBadge[wm] ?? 'bg-slate-100 text-slate-600 border-slate-200'}`}>
               {wm}
             </span>
-            {score > 0 && (
+            {score !== null && (
               <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border ${scoreColor(score)}`}>
                 <TrendingUp className="w-3 h-3" />
                 {score}% Match
@@ -209,6 +209,7 @@ export const JobsPage: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [savingJobId, setSavingJobId] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
+  const [notice, setNotice] = useState('');
 
   // Load roles catalog for filter dropdown
   useEffect(() => {
@@ -264,11 +265,14 @@ export const JobsPage: React.FC = () => {
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    setNotice('');
     try {
-      await api.refreshJobs();
+      const result = await api.refreshJobs();
+      if (result.status === 'partial') setNotice('Some employer boards did not respond. Previously collected listings remain available.');
+      if (result.status === 'error') setNotice('Employer boards are unavailable. Previously collected listings remain available.');
       await Promise.all([searchJobs(), api.getJobCollectionRuns().then(setRuns)]);
     } catch {
-      // ignore
+      setNotice('Refresh failed. Try again in a moment.');
     } finally {
       setRefreshing(false);
     }
@@ -276,12 +280,16 @@ export const JobsPage: React.FC = () => {
 
   const handleSaveJob = async (jobId: string, status: string) => {
     setSavingJobId(jobId);
+    setNotice('');
     try {
-      await api.saveJobApplication(userId, jobId, status);
-      await toggleSaveJob(jobId);
+      if (status === 'saved') {
+        await toggleSaveJob(jobId);
+      } else {
+        await api.saveJobApplication(userId, jobId, status);
+      }
       if (activeTab === 'saved') await loadSavedJobs();
     } catch {
-      // ignore
+      setNotice('Could not update this application. Save your candidate profile first and then try again.');
     } finally {
       setSavingJobId(null);
     }
@@ -293,6 +301,7 @@ export const JobsPage: React.FC = () => {
 
   return (
     <div className="max-w-6xl mx-auto px-6 py-8">
+      {notice && <p role="status" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm">{notice}</p>}
       {/* Page Header */}
       <div className="flex items-start justify-between mb-6">
         <div>
@@ -472,7 +481,7 @@ export const JobsPage: React.FC = () => {
           <div className="space-y-3">
             {savedJobs.map((item: any) => {
               const job = item.job ?? item;
-              const appStatus = item.status;
+              const appStatus = item.application_status ?? item.status;
               const statusColors: Record<string, string> = {
                 saved: 'bg-slate-100 text-slate-600',
                 applied: 'bg-indigo-100 text-indigo-700',

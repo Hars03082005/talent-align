@@ -19,6 +19,7 @@ import yaml
 import logging
 import numpy as np
 import pandas as pd
+from src.clustering.cluster_tracking import match_clusters_across_quarters
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -68,16 +69,15 @@ def backtest_at_cutoff(
 
     all_quarters = sorted(jobs_df["quarter"].dropna().unique())
     hist_quarters = [q for q in all_quarters if quarter_to_date(q) <= cutoff_date]
-    future_quarters = [
-        q for q in all_quarters
-        if quarter_to_date(q) > cutoff_date and quarter_to_date(q) <= cutoff_date + pd.DateOffset(months=lookahead_quarters * 3 + 15)
-    ]
+    required_future = [str(pd.Period(cutoff_quarter, freq="Q") + step).replace("Q", "-Q")
+                       for step in range(1, lookahead_quarters + 1)]
+    future_quarters = [q for q in required_future if q in all_quarters]
 
     if len(hist_quarters) < 2:
         logger.warning(f"Insufficient historical quarters before {cutoff_quarter} ({len(hist_quarters)})")
         return {}
-    if not future_quarters:
-        logger.warning(f"No future data after {cutoff_quarter}")
+    if not future_quarters or len(future_quarters) != lookahead_quarters:
+        logger.warning("Incomplete %s-quarter lookahead after %s", lookahead_quarters, cutoff_quarter)
         return {}
 
     logger.info(f"Historical quarters: {hist_quarters} | Future quarters: {future_quarters}")
@@ -118,7 +118,11 @@ def backtest_at_cutoff(
     # Evaluate against future data
     future_jobs = jobs_df[jobs_df["quarter"].isin(future_quarters)].copy()
     future_quarterly = discover_quarterly_clusters(future_jobs, embeddings)
-    future_timeline, _ = build_cluster_timelines(future_quarterly, embeddings)
+    future_timeline, future_centroids = build_cluster_timelines(future_quarterly, embeddings)
+    selected_ids = scored.head(top_k)["tracked_cluster_id"]
+    predicted_centroids = {cid: tracked_centroids[cid] for cid in selected_ids if cid in tracked_centroids}
+    matches = match_clusters_across_quarters(future_centroids, predicted_centroids)
+    future_counts = future_timeline.groupby("tracked_cluster_id")["posting_count"].sum() if not future_timeline.empty else {}
 
     # Calculate Top-K emergence predictions
     top_k_df = scored.head(top_k)
@@ -129,12 +133,11 @@ def backtest_at_cutoff(
 
     for _, row in top_k_df.iterrows():
         cid = row.get("tracked_cluster_id")
-        # Check if this cluster's centroid or titles appeared in future_timeline
-        matched_future = future_timeline[future_timeline["tracked_cluster_id"] == cid]
-        if not matched_future.empty:
-            future_posts = matched_future["posting_count"].sum()
-            hist_posts = row.get("total_postings", 1)
-            growth = (future_posts - (hist_posts / max(1, len(hist_quarters)))) / max(1, (hist_posts / max(1, len(hist_quarters))))
+        future_id = matches.get(cid)
+        if future_id is not None:
+            future_mean = future_counts[future_id] / lookahead_quarters
+            hist_mean = row["total_postings"] / len(hist_quarters)
+            growth = (future_mean - hist_mean) / max(1, hist_mean)
             growth_rates.append(growth)
             persisted_in_future += 1
             if growth >= 0:
@@ -152,7 +155,7 @@ def backtest_at_cutoff(
 
     # Calculate NDCG@K
     dcg = sum(rel / np.log2(idx + 2) for idx, rel in enumerate(relevance_scores))
-    idcg = sum(1.0 / np.log2(idx + 2) for idx in range(k_actual))
+    idcg = sum(rel / np.log2(idx + 2) for idx, rel in enumerate(sorted(relevance_scores, reverse=True)))
     ndcg = (dcg / idcg) if idcg > 0 else 0.0
 
     result = {
@@ -202,6 +205,8 @@ def run_multi_cutoff_backtest(
         except Exception as e:
             logger.error(f"Backtest failed at {cutoff}: {e}")
 
+    if not results:
+        raise ValueError("No evaluable emergence folds. Supply dated source postings spanning the full forecast horizon.")
     backtest_df = pd.DataFrame(results)
     out_path = BASE / "data" / "outputs" / "emerging_backtest_results.csv"
     out_path.parent.mkdir(parents=True, exist_ok=True)

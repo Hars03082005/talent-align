@@ -12,12 +12,13 @@ Endpoints:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, Query, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
+from backend.db_models import JobListing
 from backend import db_repository as repo
 from backend.jobs.collector import run_job_collection
 from backend.jobs.matcher import compute_job_match
@@ -28,7 +29,7 @@ router = APIRouter(prefix="/jobs", tags=["Daily Job Intelligence"])
 class JobSaveRequest(BaseModel):
     user_id: str
     job_id: str
-    status: str = Field(default="saved", description="saved, applied, shortlisted, rejected")
+    status: Literal["saved", "applied", "shortlisted", "rejected"] = "saved"
 
 
 @router.get("/search")
@@ -52,19 +53,6 @@ async def search_jobs_endpoint(
         limit=limit,
     )
 
-    # If no jobs found, ensure seed data exists
-    if not jobs:
-        from backend.jobs.collector import seed_curated_jobs
-        seed_curated_jobs(db)
-        jobs = repo.search_job_listings(
-            db,
-            role_id=role_id,
-            location=location,
-            experience_level=experience,
-            work_mode=work_mode,
-            limit=limit,
-        )
-
     # 2. Get user profile for match score calculation
     candidate_profile = {}
     if user_id:
@@ -81,20 +69,20 @@ async def search_jobs_endpoint(
     formatted_jobs = []
     for j in jobs:
         item = j.to_detail_dict()
-        if candidate_profile and candidate_profile.get("declared_skills"):
+        if candidate_profile and candidate_profile.get("declared_skills") and item.get("required_skills"):
             match_res = compute_job_match(candidate_profile, item)
             item["match_score"] = match_res["match_score"]
             item["matching_skills"] = match_res["matched_skills"]
             item["missing_skills"] = match_res["missing_skills"]
         else:
-            item["match_score"] = 78.0  # sensible default baseline when anonymous
-            item["matching_skills"] = item.get("required_skills", [])[:2]
-            item["missing_skills"] = item.get("required_skills", [])[2:]
+            item["match_score"] = None
+            item["matching_skills"] = []
+            item["missing_skills"] = []
 
         formatted_jobs.append(item)
 
     # Sort by match score descending
-    formatted_jobs.sort(key=lambda x: x.get("match_score", 0), reverse=True)
+    formatted_jobs.sort(key=lambda x: x.get("match_score") if x.get("match_score") is not None else -1, reverse=True)
 
     return {
         "total": len(formatted_jobs),
@@ -103,11 +91,11 @@ async def search_jobs_endpoint(
 
 
 @router.post("/refresh")
-async def refresh_jobs_endpoint(db: Session = Depends(get_db)) -> Dict[str, Any]:
+def refresh_jobs_endpoint(db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Trigger immediate job collection and deduplication run."""
     summary = run_job_collection(db)
     return {
-        "status": "success",
+        "status": summary["status"],
         "summary": summary,
     }
 
@@ -118,6 +106,10 @@ async def save_job_status_endpoint(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Save or update job application status (saved, applied, etc.)."""
+    if repo.get_user(db, payload.user_id) is None:
+        raise HTTPException(status_code=404, detail="Candidate profile not found.")
+    if db.get(JobListing, payload.job_id) is None:
+        raise HTTPException(status_code=404, detail="Job listing not found.")
     app = repo.save_or_update_job_application(
         db,
         user_id=payload.user_id,
@@ -128,6 +120,12 @@ async def save_job_status_endpoint(
         "status": "success",
         "application": app.to_dict(),
     }
+
+
+@router.delete("/saved/{user_id}/{job_id}")
+def remove_saved_job(user_id: str, job_id: str, db: Session = Depends(get_db)):
+    repo.remove_job_application(db, user_id, job_id)
+    return {"status": "removed"}
 
 
 @router.get("/saved/{user_id}")

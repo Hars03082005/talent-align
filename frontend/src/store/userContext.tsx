@@ -16,17 +16,16 @@ interface UserContextType {
   toggleSaveJob: (jobId: string) => Promise<void>;
 }
 
-const DEFAULT_USER_ID = 'demo-candidate-001';
-const DEFAULT_SESSION_ID = 'session-demo-001';
-
 const UserContext = createContext<UserContextType | undefined>(undefined);
 
 export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [userId] = useState<string>(() => {
-    return localStorage.getItem('pta_user_id') || DEFAULT_USER_ID;
+    const stored = localStorage.getItem('pta_user_id');
+    return stored && stored !== 'demo-candidate-001' ? stored : crypto.randomUUID();
   });
   const [sessionId, setSessionIdState] = useState<string>(() => {
-    return localStorage.getItem('pta_session_id') || DEFAULT_SESSION_ID;
+    const stored = localStorage.getItem('pta_session_id');
+    return stored && stored !== 'session-demo-001' ? stored : '';
   });
   const [user, setUser] = useState<ExtendedUserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -49,35 +48,8 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // ignore
       }
     } catch (e) {
-      // Auto-fallback mock profile if profile does not exist yet
-      setUser({
-        id: userId,
-        name: 'Alex Mercer',
-        email: 'alex.mercer@example.com',
-        education: 'Bachelor of Technology',
-        degree_stream: 'Computer Science & Engineering',
-        experience_level: 'Entry Level',
-        experience_years: 1.5,
-        work_mode_preference: 'remote',
-        declared_skills: ['Python', 'SQL', 'React', 'Docker', 'Git'],
-        declared_interests: ['Cloud Architecture', 'Machine Learning', 'API Engineering'],
-        target_roles: ['Software Engineer', 'Full Stack Developer', 'Cloud Engineer'],
-        preferred_locations: ['Remote', 'San Francisco', 'New York'],
-        projects: [
-          {
-            title: 'Microservices Task Queue',
-            description: 'Asynchronous distributed job worker queue with Redis and Python.',
-            skills_used: ['Python', 'Redis', 'Docker'],
-          },
-        ],
-        work_experience: [],
-        certifications: [],
-        primary_archetype: 'Builder',
-        secondary_archetype: 'Analyst',
-        baio_scores: { B: 0.82, A: 0.65, I: 0.45, O: 0.38 },
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
+      setUser(null);
+      setSavedJobIds(new Set());
     } finally {
       setLoading(false);
     }
@@ -89,29 +61,16 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [userId]);
 
   const updateUser = async (data: Partial<ExtendedUserProfile>) => {
-    try {
-      const updated = await api.updateProfile(userId, data);
-      setUser(updated);
-    } catch {
-      setUser((prev) => (prev ? { ...prev, ...data } : null));
-    }
+    setUser(await api.updateProfile(userId, data));
   };
 
   const toggleSaveJob = async (jobId: string) => {
-    try {
-      if (savedJobIds.has(jobId)) {
-        // Mark as 'unsaved' by re-saving with rejected status (soft toggle)
-        setSavedJobIds((prev) => {
-          const next = new Set(prev);
-          next.delete(jobId);
-          return next;
-        });
-      } else {
-        await api.saveJobApplication(userId, jobId, 'saved');
-        setSavedJobIds((prev) => new Set([...prev, jobId]));
-      }
-    } catch {
-      // ignore
+    if (savedJobIds.has(jobId)) {
+      await api.removeJobApplication(userId, jobId);
+      setSavedJobIds(prev => new Set([...prev].filter(id => id !== jobId)));
+    } else {
+      await api.saveJobApplication(userId, jobId, 'saved');
+      setSavedJobIds(prev => new Set([...prev, jobId]));
     }
   };
 

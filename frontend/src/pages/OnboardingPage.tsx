@@ -123,8 +123,7 @@ export const OnboardingPage: React.FC = () => {
       setCurrentStep(2);
     } catch (err: any) {
       console.error('Failed to confirm profile or start assessment:', err);
-      alert('Profile saved. Starting assessment directly...');
-      setCurrentStep(2);
+      alert('Could not save the profile or start the assessment. Please try again.');
     } finally {
       setConfirming(false);
       setAssessmentStarting(false);

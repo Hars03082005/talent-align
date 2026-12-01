@@ -524,7 +524,7 @@ def get_job_by_content_hash(db: Session, content_hash: str) -> Optional[JobListi
     return db.query(JobListing).filter(JobListing.content_hash == content_hash).first()
 
 
-def upsert_job_listing(db: Session, job_dict: Dict[str, Any]) -> Tuple[JobListing, bool]:
+def upsert_job_listing(db: Session, job_dict: Dict[str, Any], *, commit: bool = True) -> Tuple[JobListing, bool]:
     """
     Upsert a job listing using content_hash deduplication.
     Returns (job, created: bool).
@@ -535,11 +535,24 @@ def upsert_job_listing(db: Session, job_dict: Dict[str, Any]) -> Tuple[JobListin
         existing = db.query(JobListing).filter(JobListing.content_hash == chash).first()
 
     if existing:
-        # Update freshness
+        for key in ('title', 'company', 'location', 'canonical_role_id', 'work_mode', 'experience_level', 'description', 'source_url'):
+            if key in job_dict:
+                setattr(existing, key, job_dict[key])
+        if 'work_mode' in job_dict:
+            existing.location_type = job_dict['work_mode'].lower().replace('-', '')
+        if 'source_url' in job_dict:
+            existing.application_url = job_dict['source_url']
+        if 'required_skills' in job_dict:
+            existing.set_required_skills(job_dict['required_skills'])
+        if 'preferred_skills' in job_dict:
+            existing.set_preferred_skills(job_dict['preferred_skills'])
+        if job_dict.get('posted_at') is not None:
+            existing.posted_at = job_dict['posted_at']
         existing.last_verified_at = utc_now()
         existing.is_active = 1
-        db.commit()
-        db.refresh(existing)
+        if commit:
+            db.commit()
+            db.refresh(existing)
         return existing, False
 
     job = JobListing(
@@ -552,14 +565,14 @@ def upsert_job_listing(db: Session, job_dict: Dict[str, Any]) -> Tuple[JobListin
         normalized_title=job_dict.get("normalized_title") or job_dict.get("title"),
         company=job_dict.get("company", "Tech Enterprise"),
         location=job_dict.get("location", "Bengaluru, India"),
-        location_type=(job_dict.get("work_mode", "remote")).lower(),
-        work_mode=job_dict.get("work_mode", "Remote"),
+        location_type=job_dict.get("work_mode", "Unspecified").lower().replace('-', ''),
+        work_mode=job_dict.get("work_mode", "Unspecified"),
         description=job_dict.get("description", ""),
         required_skills=json.dumps(job_dict.get("required_skills") or []),
         preferred_skills=json.dumps(job_dict.get("preferred_skills") or []),
-        experience_min=float(job_dict.get("experience_min") or 0.0),
-        experience_max=float(job_dict.get("experience_max") or 5.0),
-        experience_level=job_dict.get("experience_level", "Mid Level"),
+        experience_min=job_dict.get("experience_min"),
+        experience_max=job_dict.get("experience_max"),
+        experience_level=job_dict.get("experience_level", "Unspecified"),
         salary_min=float(job_dict.get("salary_min")) if job_dict.get("salary_min") is not None else None,
         salary_max=float(job_dict.get("salary_max")) if job_dict.get("salary_max") is not None else None,
         currency=job_dict.get("currency", "INR"),
@@ -572,8 +585,9 @@ def upsert_job_listing(db: Session, job_dict: Dict[str, Any]) -> Tuple[JobListin
         created_at=utc_now(),
     )
     db.add(job)
-    db.commit()
-    db.refresh(job)
+    if commit:
+        db.commit()
+        db.refresh(job)
     return job, True
 
 
@@ -586,7 +600,7 @@ def search_job_listings(
     limit: int = 50,
 ) -> List[JobListing]:
     """Filter active job listings with optional multi-attribute filters."""
-    query = db.query(JobListing).filter(JobListing.is_active == 1)
+    query = db.query(JobListing).filter(JobListing.is_active == 1, JobListing.source.like('Greenhouse-%'), JobListing.source != 'Greenhouse-cloudflare')
 
     if role_id and role_id != "all":
         query = query.filter(JobListing.canonical_role_id == role_id)
@@ -598,6 +612,11 @@ def search_job_listings(
         query = query.filter(JobListing.work_mode.ilike(f"%{work_mode}%"))
 
     return query.order_by(desc(JobListing.posted_at)).limit(limit).all()
+
+
+def remove_job_application(db: Session, user_id: str, job_id: str) -> None:
+    db.query(JobApplication).filter_by(user_id=user_id, job_id=job_id).delete()
+    db.commit()
 
 
 def save_or_update_job_application(

@@ -111,8 +111,7 @@ async def confirm_resume_endpoint(
             user.experience_level = payload.experience_level
         if payload.experience_years is not None:
             user.experience_years = payload.experience_years
-        if payload.skills:
-            user.set_declared_skills(payload.skills)
+        user.set_declared_skills(payload.skills)
         if payload.projects is not None:
             user.projects = json.dumps(payload.projects)
         user.updated_at = utc_now()
