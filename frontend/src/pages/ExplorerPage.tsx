@@ -38,21 +38,7 @@ export const ExplorerPage: React.FC = () => {
       setLoading(true);
       try {
         const data = await api.getRoleCatalog();
-        if (data && data.length > 0) {
-          setCatalog(data);
-        } else {
-          // Fallback mock 60 roles sample
-          setCatalog([
-            { role_id: 'ROLE_1001', role_name: 'Cloud Infrastructure Architect', source_type: 'emerging_cluster', forecast_6m_bps: 2.14, emergence_score: 0.88, confidence_label: 'HIGH', growth_pct_6m: 14.8 },
-            { role_id: 'ROLE_1002', role_name: 'Machine Learning Engineer', source_type: 'known_role', forecast_6m_bps: 2.73, emergence_score: 0.92, confidence_label: 'HIGH', growth_pct_6m: 18.2 },
-            { role_id: 'ROLE_1003', role_name: 'Full Stack Engineer', source_type: 'known_role', forecast_6m_bps: 1.95, emergence_score: 0.65, confidence_label: 'HIGH', growth_pct_6m: 5.4 },
-            { role_id: 'ROLE_1004', role_name: 'Site Reliability Engineer', source_type: 'known_role', forecast_6m_bps: 1.62, emergence_score: 0.74, confidence_label: 'MEDIUM', growth_pct_6m: 11.2 },
-            { role_id: 'ROLE_1005', role_name: 'Generative AI Solutions Architect', source_type: 'emerging_cluster', forecast_6m_bps: 1.84, emergence_score: 0.96, confidence_label: 'HIGH', growth_pct_6m: 29.5 },
-            { role_id: 'ROLE_1006', role_name: 'AI Security & Governance Specialist', source_type: 'emerging_cluster', forecast_6m_bps: 1.35, emergence_score: 0.89, confidence_label: 'HIGH', growth_pct_6m: 24.1 },
-            { role_id: 'ROLE_1007', role_name: 'DevOps Platform Engineer', source_type: 'known_role', forecast_6m_bps: 2.45, emergence_score: 0.78, confidence_label: 'HIGH', growth_pct_6m: 12.0 },
-            { role_id: 'ROLE_1008', role_name: 'Data Platform Engineer', source_type: 'known_role', forecast_6m_bps: 1.88, emergence_score: 0.75, confidence_label: 'MEDIUM', growth_pct_6m: 8.9 },
-          ]);
-        }
+        setCatalog(data);
       } catch (err) {
         console.error('Error fetching role catalog:', err);
       } finally {
@@ -91,7 +77,7 @@ export const ExplorerPage: React.FC = () => {
 
   // Top 12 High-Momentum IT Roles for Horizontal Bar Chart
   const top12Data = useMemo(() => {
-    const list = [...catalog];
+    const list = catalog.filter(role => (chartView === 'growth' ? role.growth_pct_6m : role.forecast_6m_bps) != null);
     if (chartView === 'growth') {
       list.sort((a, b) => (b.growth_pct_6m ?? 0) - (a.growth_pct_6m ?? 0));
     } else {
@@ -107,7 +93,7 @@ export const ExplorerPage: React.FC = () => {
         ? (r.growth_pct_6m != null ? Number(r.growth_pct_6m.toFixed(1)) : 0)
         : (r.forecast_6m_bps != null ? Number(r.forecast_6m_bps.toFixed(2)) : 0),
       isEmerging: r.source_type === 'emerging_cluster',
-      confidence: r.confidence_label || 'HIGH',
+      confidence: r.confidence_label ?? 'Unspecified',
       roleId: r.role_id,
     }));
   }, [catalog, chartView]);
@@ -290,7 +276,7 @@ export const ExplorerPage: React.FC = () => {
                 : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
             }`}
           >
-            All Roles ({catalog.length || 60})
+            All Roles ({catalog.length})
           </button>
           <button
             onClick={() => setFilterType('known')}
@@ -300,7 +286,7 @@ export const ExplorerPage: React.FC = () => {
                 : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
             }`}
           >
-            Known ({knownCount || 39})
+            Known ({knownCount})
           </button>
           <button
             onClick={() => setFilterType('emerging')}
@@ -310,7 +296,7 @@ export const ExplorerPage: React.FC = () => {
                 : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
             }`}
           >
-            Emerging ({emergingCount || 21})
+            Emerging ({emergingCount})
           </button>
         </div>
       </div>

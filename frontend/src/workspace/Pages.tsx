@@ -33,7 +33,7 @@ export function RolesPage({ candidate }: { candidate: Candidate | null }) {
     (maturity === 'All maturity stages' || role.hype_cycle_stage === maturity) &&
     (role.role_name + ' ' + roleFamily(role)).toLowerCase().includes(normalize(query)));
   return <>
-    <Heading title="Career roles" subtitle="Explore the project’s 39 known roles and 21 emerging clusters. Role forecasts use the research dataset and sit alongside the current employer listings." />
+    <Heading title="Career roles" subtitle="Explore the project’s 39 known roles and 21 emerging clusters. Role forecasts are historical research estimates. Their validation is under review." />
     {candidate && !candidate.assessment && <div className="panel info-panel"><Target size={20}/><p>Your ranking uses declared interests and skills. Add your work-style signal with the 20-question assessment.</p><Link className="button outline" to="/assessment">Take assessment</Link></div>}
     <div className="filters panel role-filters"><label className="search-control"><Search size={20}/><span className="sr-only">Search career roles</span><input placeholder="Search career roles" value={query} onChange={event => { search(event.target.value); show(12); }}/></label><label className="select-wrap"><span className="sr-only">Role type</span><select value={type} onChange={event => { filter(event.target.value); show(12); }}>{['All roles', 'Established roles', 'Emerging clusters'].map(value => <option key={value}>{value}</option>)}</select></label><label className="select-wrap"><span className="sr-only">Technology maturity</span><select value={maturity} onChange={event => { filterMaturity(event.target.value); show(12); }}>{['All maturity stages', ...maturityStages].map(value => <option key={value}>{value}</option>)}</select></label></div>
     <p className="role-count">{results.length} {results.length === 1 ? 'role' : 'roles'}{candidate && ' · ranked for your profile'}</p>
@@ -95,7 +95,7 @@ export function RolePage({ candidate }: { candidate: Candidate | null }) {
     <Link className="breadcrumb-back" to="/roles">Career roles <ChevronRight size={16}/></Link>
     <Heading title={role.role_name} subtitle={roleFamily(role)} />
     <div className="evidence-grid">
-      <section className="panel page-card"><div className="card-title"><TrendingUp size={21}/><h2>Research forecast</h2></div><p>{known ? 'LightGBM demand-share model' : 'Semantic job-title cluster and Holt-Damped forecast'}. Data window {known ? catalog.referencePeriod : 'Q4 2022 – Q3 2025'}.</p>
+      <section className="panel page-card"><div className="card-title"><TrendingUp size={21}/><h2>Historical research estimates</h2></div><p>{known ? 'LightGBM demand-share model. Historical panel: ' + catalog.referencePeriod + '.' : 'Semantic job-title cluster with a Holt-Damped forecast.'} Forecast validation is under review.</p>
         <div className="evidence-numbers">{values.map(([label, value]) => <div key={label}><span>{label}</span><strong>{typeof value === 'number' ? value.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—'}{typeof value === 'number' && <small>{known ? ' bps' : label === 'Forecast growth' ? '%' : ' postings'}</small>}</strong></div>)}</div>
         {role.shap_top_drivers?.length > 0 && <><h3>Model drivers</h3><ul className="qualifications">{role.shap_top_drivers.map(driver => <li key={driver}>{driver}</li>)}</ul></>}
         {typeof role.evidence === 'string' && role.evidence && <p className="source-note">Evidence · {role.evidence}</p>}

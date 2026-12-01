@@ -49,6 +49,8 @@ data/embeddings/*.npy
 data/application/*.db
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
 *.sqlite3
 
 # Logs

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -283,9 +283,8 @@ def search_jobs(
     Search and filter job listings with pagination.
     Returns (list of JobListing records, total count).
     """
-    ensure_jobs_ingested(db)
 
-    q = db.query(JobListing).filter(JobListing.is_active == 1)
+    q = db.query(JobListing).filter(JobListing.is_active == 1, JobListing.source.like("Greenhouse-%"), JobListing.source != "Greenhouse-cloudflare")
 
     # Keyword search across title, normalized title, company, description
     if query:
@@ -397,89 +396,41 @@ def get_user_saved_jobs(db: Session, user_id: str) -> List[JobListing]:
 
 
 def get_market_overview_stats(db: Session) -> Dict[str, Any]:
-    """Calculate aggregate market intelligence metrics from authentic job listings."""
-    ensure_jobs_ingested(db)
+    """Summarize currently collected employer listings and catalog coverage."""
+    from collections import Counter
+    from backend.data_loader import load_role_catalog
 
-    total_listings = db.query(JobListing).filter(JobListing.is_active == 1).count()
-
-    # Work mode breakdown
-    work_modes = {"remote": 0, "hybrid": 0, "onsite": 0}
-    mode_counts = (
-        db.query(JobListing.location_type, func.count(JobListing.id))
-        .group_by(JobListing.location_type)
-        .all()
-    )
-    for m, c in mode_counts:
-        if m in work_modes:
-            work_modes[m] = c
-
-    # Experience breakdown
-    exp_counts = (
-        db.query(JobListing.experience_level, func.count(JobListing.id))
-        .group_by(JobListing.experience_level)
-        .all()
-    )
-    experience_dist = {str(k or "Entry Level"): v for k, v in exp_counts}
-
-    # Top hiring companies
-    top_companies = (
-        db.query(JobListing.company, func.count(JobListing.id).label("c"))
-        .group_by(JobListing.company)
-        .order_by(desc("c"))
-        .limit(8)
-        .all()
-    )
-    top_hiring = [{"company": r[0], "count": r[1]} for r in top_companies]
-
-    # Location distribution
-    top_locs = (
-        db.query(JobListing.location, func.count(JobListing.id).label("c"))
-        .group_by(JobListing.location)
-        .order_by(desc("c"))
-        .limit(8)
-        .all()
-    )
-    location_dist = [{"location": r[0], "count": r[1]} for r in top_locs]
-
-    # Skills demand frequency
-    all_req_skills = db.query(JobListing.required_skills).limit(1000).all()
-    skill_counts: Dict[str, int] = {}
-    for (s_json,) in all_req_skills:
-        if s_json:
-            try:
-                for skill in json.loads(s_json):
-                    skill_counts[skill] = skill_counts.get(skill, 0) + 1
-            except Exception:
-                pass
-
-    sorted_skills = sorted(skill_counts.items(), key=lambda x: x[1], reverse=True)[:15]
-    top_skills = [{"skill": s, "demand_count": cnt} for s, cnt in sorted_skills]
-
-    # Salary stats
-    sal_stats = db.query(
-        func.avg(JobListing.salary_min),
-        func.avg(JobListing.salary_max),
-        func.max(JobListing.salary_max),
-    ).filter(JobListing.salary_max.isnot(None)).first()
-
-    avg_min = round(sal_stats[0] or 95000, 2)
-    avg_max = round(sal_stats[1] or 145000, 2)
-    max_sal = round(sal_stats[2] or 250000, 2)
-
+    jobs = db.query(JobListing).filter(
+        JobListing.is_active == 1,
+        JobListing.source.like("Greenhouse-%"),
+        JobListing.source != "Greenhouse-cloudflare",
+    ).all()
+    cutoff = utc_now().replace(tzinfo=None) - timedelta(days=7)
+    work_modes = Counter(job.location_type or "unspecified" for job in jobs)
+    experiences = Counter(job.experience_level or "Unspecified" for job in jobs)
+    companies = Counter(job.company for job in jobs)
+    locations = Counter(job.location or "Unspecified" for job in jobs)
+    skills = Counter(skill for job in jobs for skill in set(job.get_required_skills()))
+    role_counts = Counter(role.get("source_type") for role in load_role_catalog())
+    salary_rows = [job for job in jobs if job.salary_max is not None and job.currency]
+    currency_set = {job.currency for job in salary_rows}
+    comparable = len(currency_set) == 1
+    minima = [job.salary_min for job in salary_rows if job.salary_min is not None]
+    maxima = [job.salary_max for job in salary_rows]
     return {
-        "total_active_listings": total_listings,
-        "new_this_week": min(total_listings, 142),
-        "top_demand_skills": top_skills,
-        "top_hiring_roles": top_hiring,
-        "location_distribution": location_dist,
-        "work_mode_distribution": work_modes,
-        "experience_distribution": experience_dist,
+        "total_active_listings": len(jobs),
+        "new_this_week": sum(bool(job.posted_at and job.posted_at.replace(tzinfo=None) >= cutoff) for job in jobs),
+        "top_demand_skills": [{"skill": skill, "demand_count": n} for skill, n in skills.most_common(15)],
+        "top_hiring_roles": [{"company": name, "count": n} for name, n in companies.most_common(8)],
+        "location_distribution": [{"location": name, "count": n} for name, n in locations.most_common(8)],
+        "work_mode_distribution": dict(work_modes),
+        "experience_distribution": dict(experiences),
         "salary_insights": {
-            "average_salary_min": avg_min,
-            "average_salary_max": avg_max,
-            "highest_salary": max_sal,
-            "currency": "USD",
+            "average_salary_min": round(sum(minima) / len(minima), 2) if comparable and minima else None,
+            "average_salary_max": round(sum(maxima) / len(maxima), 2) if comparable and maxima else None,
+            "highest_salary": max(maxima) if comparable else None,
+            "currency": next(iter(currency_set)) if comparable else None,
         },
-        "emerging_roles_count": 21,
-        "forecasted_roles_count": 39,
+        "emerging_roles_count": role_counts["emerging_cluster"],
+        "forecasted_roles_count": role_counts["known_role"],
     }

@@ -140,7 +140,7 @@ def test_validator_catches_hallucinated_bps_and_percentage():
     """Validator must reject response containing metrics absent from ml_context."""
     hallucinated_text = "The role demand surged by 88.5% and increased by +450 bps in the latest quarter."
     context = {"forecast_6m_bps": 2.1, "growth_pct_6m": 12.5}
-    val = validate_ai_response(hallucinated_text, ml_context=context, citations=["[Role Catalog: ROLE_001]"])
+    val = validate_ai_response(hallucinated_text, ml_context=context, citations=["[Role Catalog: ROLE_1004]"])
     assert val.passed is False
     assert len(val.flagged_numbers) > 0
     assert any("88.5" in v or "450" in v for v in val.violations)
@@ -148,9 +148,9 @@ def test_validator_catches_hallucinated_bps_and_percentage():
 
 def test_validator_catches_hallucinated_role():
     """Validator must reject roles that do not exist in the 60-role catalog."""
-    hallucinated_text = "You should pursue a career as a Quantum Blockchain Ninja Engineer. [Role Catalog: ROLE_001]"
+    hallucinated_text = "You should pursue a career as a Quantum Blockchain Ninja Engineer. [Role Catalog: ROLE_1004]"
     context = {}
-    val = validate_ai_response(hallucinated_text, ml_context=context, citations=["[Role Catalog: ROLE_001]"])
+    val = validate_ai_response(hallucinated_text, ml_context=context, citations=["[Role Catalog: ROLE_1004]"])
     assert val.passed is False
     assert any("Quantum Blockchain Ninja Engineer" in r for r in val.flagged_roles)
 
@@ -159,10 +159,10 @@ def test_validator_passes_grounded_metrics_and_roles():
     """Validator must pass responses containing verified numbers and catalog roles."""
     valid_text = (
         "For Machine Learning Engineer, 6M forecast is 2.73 bps with a 13.3% growth rate. "
-        "[Role Catalog: ROLE_001] [SHAP Driver Analysis]"
+        "[Role Catalog: ROLE_1004] [SHAP Driver Analysis]"
     )
     context = {"forecast_6m_bps": 2.73, "growth_pct_6m": 13.3}
-    val = validate_ai_response(valid_text, ml_context=context, citations=["[Role Catalog: ROLE_001]"])
+    val = validate_ai_response(valid_text, ml_context=context, citations=["[Role Catalog: ROLE_1004]"])
     assert val.passed is True
     assert len(val.violations) == 0
 

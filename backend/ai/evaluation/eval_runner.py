@@ -158,7 +158,7 @@ VALIDATOR_BENCHMARK = [
         "name": "Hallucinated non-catalog role name",
         "text": "You should consider transitioning into Super Galactic Quantum Wizard at Google.",
         "context": {"forecast_6m_bps": 1.0},
-        "citations": ["[Role Catalog: ROLE_001]"],
+        "citations": ["[Role Catalog: ROLE_1004]"],
         "expect_rejection": True,
     },
     {

@@ -36,6 +36,7 @@ export const DashboardPage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
 
   const fetchRecommendations = async () => {
+    if (!sessionId) { setLoading(false); return; }
     setLoading(true);
     try {
       let data: RecommendationResponse;
@@ -55,20 +56,13 @@ export const DashboardPage: React.FC = () => {
           if (data.user_profile.secondary_archetype) {
             setSecondaryArchetype(data.user_profile.secondary_archetype);
           }
-          if (data.user_profile.primary_archetype) {
-            // Sync sidebar footer archetype badge
-            updateUser({
-              primary_archetype: data.user_profile.primary_archetype,
-              secondary_archetype: data.user_profile.secondary_archetype || '',
-            });
-          }
           if (data.user_profile.baio_scores) {
             const raw = data.user_profile.baio_scores;
             setArchetypeData([
-              { name: 'Builder', score: Math.round((raw.B || 0.8) * 100) },
-              { name: 'Analyst', score: Math.round((raw.A || 0.6) * 100) },
-              { name: 'Innovator', score: Math.round((raw.I || 0.5) * 100) },
-              { name: 'Operator', score: Math.round((raw.O || 0.4) * 100) },
+              { name: 'Builder', score: Math.round((raw.B ?? 0) * 100) },
+              { name: 'Analyst', score: Math.round((raw.A ?? 0) * 100) },
+              { name: 'Innovator', score: Math.round((raw.I ?? 0) * 100) },
+              { name: 'Operator', score: Math.round((raw.O ?? 0) * 100) },
             ]);
           }
         }
@@ -93,9 +87,9 @@ export const DashboardPage: React.FC = () => {
 
   const topMatchScore = recommendations.length > 0
     ? formatPercent(recommendations[0].final_score || recommendations[0].personal_fit)
-    : '88%';
+    : 'Unavailable';
 
-  const confirmedSkillsCount = user?.declared_skills?.length || 5;
+  const confirmedSkillsCount = user?.declared_skills?.length ?? 0;
 
   return (
     <div className="p-8 space-y-8 max-w-7xl mx-auto">
@@ -285,10 +279,7 @@ export const DashboardPage: React.FC = () => {
                     archetypeData.length > 0
                       ? archetypeData
                       : [
-                          { name: 'Builder', score: 85 },
-                          { name: 'Analyst', score: 68 },
-                          { name: 'Innovator', score: 54 },
-                          { name: 'Operator', score: 42 },
+
                         ]
                   }
                   margin={{ top: 0, right: 10, left: 24, bottom: 0 }}

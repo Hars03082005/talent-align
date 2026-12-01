@@ -1,0 +1,34 @@
+[
+  {
+    "token": "databricks",
+    "company": "Databricks"
+  },
+  {
+    "token": "gitlab",
+    "company": "GitLab"
+  },
+  {
+    "token": "mongodb",
+    "company": "MongoDB"
+  },
+  {
+    "token": "rubrik",
+    "company": "Rubrik"
+  },
+  {
+    "token": "okta",
+    "company": "Okta"
+  },
+  {
+    "token": "twilio",
+    "company": "Twilio"
+  },
+  {
+    "token": "stripe",
+    "company": "Stripe"
+  },
+  {
+    "token": "coinbase",
+    "company": "Coinbase"
+  }
+]

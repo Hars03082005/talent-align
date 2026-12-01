@@ -13,7 +13,6 @@ Every output passes through deterministic Python validation with 1 retry loop on
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -23,20 +22,12 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy.orm import Session
 
-from backend.ai.agents.advisor_agent import build_advisor_prompt, gather_ml_context
+from backend.ai.agents.advisor_agent import build_advisor_prompt, gather_ml_context, resolve_role_id
 from backend.ai.graph.state import AgentState
 from backend.ai.llm_router import classify_intent, generate_response
-from backend.ai.rag.retriever import retrieve_chunks
+from backend.mcp.client_adapter import mcp_client
 from backend.ai.validator import validate_ai_response
-from backend.ai.tools.ml_tools import (
-    get_role_details_and_shap,
-    get_role_matches,
-    get_skill_gap_and_roadmap,
-    get_user_profile,
-)
-from backend.database import SessionLocal
-from backend import db_repository as repo
-from backend.jobs.matcher import compute_job_match
+from backend.ai.tools.ml_tools import get_user_profile
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +67,20 @@ def classify_agent_route(query: str, raw_intent: str) -> str:
     return "career_advisor"
 
 
+def retrieve_evidence(query, top_k, role_id, citations):
+    result = mcp_client.call_sync("search_career_knowledge", query=query, top_k=top_k, role_id=role_id)
+    chunks = result.get("chunks", [])
+    for chunk in chunks:
+        citation = f"[{chunk['source']}: {chunk['role_name']}]"
+        if citation not in citations:
+            citations.append(citation)
+    return chunks
+
+
+def evidence_text(chunks):
+    return "\n".join(chunk["text"] for chunk in chunks)
+
+
 def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[SqliteSaver] = sqlite_saver):
     """
     Factory to build and compile the 4-Agent LangGraph Supervisor with SqliteSaver persistence.
@@ -103,12 +108,9 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
             db=db,
         )
 
-        rag_res = retrieve_chunks(state["query"], top_k=4, role_id=state.get("role_id"))
-        rag_chunks = rag_res.get("chunks", [])
-        for c in rag_chunks:
-            cit = f"[{c.get('source')}: {c.get('role_name')}]"
-            if cit not in citations:
-                citations.append(cit)
+        resolved_role = resolve_role_id(state["query"], state.get("role_id"))
+        rag_chunks = retrieve_evidence(state["query"], 4, resolved_role, citations)
+        tools_used.append("search_career_knowledge")
 
         prompt, context_str = build_advisor_prompt(
             query=state["query"],
@@ -123,7 +125,7 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
             "active_agent": "Career Advisor Agent",
             "ml_context": ml_ctx,
             "rag_chunks": rag_chunks,
-            "tools_used": tools_used or ["get_role_details_and_shap"],
+            "tools_used": tools_used,
             "citations": citations,
             "draft_response": draft,
         }
@@ -131,7 +133,7 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
     # ── Node 2B: Resume Intelligence Agent ────────────────────────────────────
     def resume_intelligence_node(state: AgentState) -> Dict[str, Any]:
         citations = list(state.get("citations", []))
-        tools_used = ["get_user_profile", "get_user_skill_gap"]
+        tools_used = ["get_baseline_roadmap", "search_career_knowledge"]
 
         user_skills = []
         user_name = "Candidate"
@@ -142,31 +144,29 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
                 user_name = prof.get("name", "Candidate")
                 citations.append(f"[User Profile: {state['user_id']}]")
 
-        target_role = state.get("role_id") or "ROLE_001"
-        gap_data = get_skill_gap_and_roadmap(user_skills, target_role)
-        role_name = gap_data.get("role_name", target_role)
-        missing_skills = gap_data.get("need_to_learn", [])[:4]
-
-        # RAG grounding on resume expectations
-        rag_res = retrieve_chunks(f"Resume and interview expectations for {role_name}", top_k=3, role_id=target_role)
-        rag_chunks = rag_res.get("chunks", [])
-        for c in rag_chunks:
-            cit = f"[{c.get('source')}: {c.get('role_name')}]"
-            if cit not in citations:
-                citations.append(cit)
+        target_role = resolve_role_id(state["query"], state.get("role_id"))
+        if not target_role:
+            return {"draft_response": "Choose a career role or include its catalog name. [Role Catalog]",
+                    "citations": ["[Role Catalog]"], "active_agent": "Resume Intelligence Agent"}
+        gap_data = mcp_client.call_sync("get_baseline_roadmap", role_id=target_role, user_skills=user_skills)
+        role_name = gap_data["role_name"]
+        missing_skills = list(dict.fromkeys(gap_data["skill_gap"]["need_to_learn"]))[:5]
+        citations.append(f"[Role Catalog: {target_role}]")
+        rag_chunks = retrieve_evidence(f"Resume and interview expectations for {role_name}", 4, target_role, citations)
 
         context_str = (
             f"Candidate Name: {user_name}\n"
             f"Target Role: {role_name}\n"
             f"Current Confirmed Skills: {', '.join(user_skills) if user_skills else 'None declared'}\n"
             f"Identified Missing Skills: {', '.join(missing_skills) if missing_skills else 'No gaps detected'}\n"
+            f"Retrieved evidence:\n{evidence_text(rag_chunks)}"
         )
 
         prompt = (
             f"Candidate Inquiry: {state['query']}\n\n"
             f"As the Resume Intelligence Agent for TalentAlign:\n"
             f"1. Explain how the candidate's current profile aligns with {role_name} and where gaps exist.\n"
-            f"2. Suggest 2-3 high-impact, quantifiable resume bullet points incorporating missing skills ({', '.join(missing_skills)}).\n"
+            f"2. Suggest 2-3 resume bullet templates. Treat missing skills as future work and never claim they were used: ({', '.join(missing_skills)}).\n"
             f"3. Follow the Google X-Y-Z formula: Accomplished [X] as measured by [Y], by doing [Z].\n"
             f"4. Add this mandatory disclaimer at the end: 'Note: Profile modifications require your explicit confirmation before updating.'\n"
             f"Provenance Citations to include: {', '.join(citations[:3])}"
@@ -185,7 +185,7 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
     # ── Node 2C: Skill Development Agent ──────────────────────────────────────
     def skill_development_node(state: AgentState) -> Dict[str, Any]:
         citations = list(state.get("citations", []))
-        tools_used = ["get_user_skill_gap", "get_baseline_roadmap", "search_career_knowledge"]
+        tools_used = ["get_baseline_roadmap", "search_career_knowledge"]
 
         user_skills = []
         if state.get("user_id") and db is not None:
@@ -194,27 +194,23 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
                 user_skills = prof.get("declared_skills", [])
                 citations.append(f"[User Profile: {state['user_id']}]")
 
-        target_role = state.get("role_id") or "ROLE_001"
-        gap_data = get_skill_gap_and_roadmap(user_skills, target_role)
-        role_name = gap_data.get("role_name", target_role)
-        missing_skills = gap_data.get("need_to_learn", [])[:5]
+        target_role = resolve_role_id(state["query"], state.get("role_id"))
+        if not target_role:
+            return {"draft_response": "Choose a career role or include its catalog name. [Role Catalog]",
+                    "citations": ["[Role Catalog]"], "active_agent": "Skill Development Agent"}
+        gap_data = mcp_client.call_sync("get_baseline_roadmap", role_id=target_role, user_skills=user_skills)
+        role_name = gap_data["role_name"]
+        missing_skills = list(dict.fromkeys(gap_data["skill_gap"]["need_to_learn"]))[:5]
+        citations.append(f"[Role Catalog: {target_role}]")
+        rag_chunks = retrieve_evidence(f"Learning resources and projects for {role_name}: {', '.join(missing_skills)}", 4, target_role, citations)
 
-        # Hybrid RAG search for practical portfolio projects & learning milestones
-        rag_res = retrieve_chunks(
-            f"Learning resources and capstone project ideas for {role_name} skills {', '.join(missing_skills)}",
-            top_k=4,
-            role_id=target_role,
-        )
-        rag_chunks = rag_res.get("chunks", [])
-        for c in rag_chunks:
-            cit = f"[{c.get('source')}: {c.get('role_name')}]"
-            if cit not in citations:
-                citations.append(cit)
-
+        stages = "\n".join(f"- {stage['stage_name']}: {', '.join(stage['skills'])}"
+                           for stage in gap_data["roadmap"]["stages"])
         context_str = (
             f"Target Role: {role_name}\n"
             f"Missing Skills: {', '.join(missing_skills)}\n"
-            f"Stages: {json.dumps(gap_data.get('stages', []))}\n"
+            f"Stages:\n{stages}\n"
+            f"Retrieved evidence:\n{evidence_text(rag_chunks)}"
         )
 
         prompt = (
@@ -239,68 +235,33 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
     # ── Node 2D: Job Intelligence Agent ───────────────────────────────────────
     def job_intelligence_node(state: AgentState) -> Dict[str, Any]:
         citations = list(state.get("citations", []))
-        tools_used = ["search_matching_jobs", "score_job_match"]
-
+        tools_used = ["search_matching_jobs"]
         user_skills = []
         if state.get("user_id") and db is not None:
             prof = get_user_profile(state["user_id"], db)
             if prof.get("status") != "not_found":
-                user_skills = prof.get("declared_skills", [])
+                user_skills = prof["declared_skills"]
                 citations.append(f"[User Profile: {state['user_id']}]")
-
-        target_role = state.get("role_id")
-        with SessionLocal() as local_db:
-            jobs = repo.search_job_listings(
-                local_db,
-                role_id=target_role,
-                limit=15,
-            )
-
-        scored_jobs = []
-        for j in jobs:
-            match_res = compute_job_match(
-                candidate_profile={"declared_skills": user_skills},
-                job={
-                    "required_skills": j.get_required_skills(),
-                    "preferred_skills": j.get_preferred_skills(),
-                    "title": j.title,
-                    "experience_level": j.experience_level,
-                    "work_mode": j.work_mode,
-                    "location": j.location,
-                },
-            )
-            scored_jobs.append({
-                "title": j.title,
-                "company": j.company,
-                "location": j.location,
-                "work_mode": j.work_mode,
-                "experience_level": j.experience_level,
-                "match_score": match_res["match_score"],
-                "matched_skills": match_res["matched_skills"],
-                "missing_skills": match_res["missing_skills"],
-                "source_url": j.source_url,
-            })
-
-        scored_jobs.sort(key=lambda x: x["match_score"], reverse=True)
-        top_jobs = scored_jobs[:3]
-
-        citations.append("[Job Listings: SQLite Verified]")
+        target_role = resolve_role_id(state["query"], state.get("role_id"))
+        jobs = mcp_client.call_sync("search_matching_jobs", role_id=target_role, user_skills=user_skills, limit=50)
+        top_jobs = jobs[:3]
+        citations.append("[Source: Employer job boards]")
 
         job_bullets = []
         for j in top_jobs:
-            score_badge = f"{j['match_score']}% Match"
+            score_badge = f"{j['match_score']}% Match" if j["match_score"] is not None else "Fit unavailable"
             job_bullets.append(
                 f"- **{j['title']}** at **{j['company']}** ({j['location']} · {j['work_mode']}) — {score_badge}\n"
-                f"  - Matched: {', '.join(j['matched_skills'][:4]) if j['matched_skills'] else 'Profile overlap'}\n"
-                f"  - Missing: {', '.join(j['missing_skills'][:3]) if j['missing_skills'] else 'None'}\n"
+                f"  - Matched: {', '.join(j['matched_skills'][:4]) if j['matched_skills'] else 'None established'}\n"
+                f"  - Missing: {', '.join(j['missing_skills'][:3]) if j['missing_skills'] else 'None established'}\n"
                 f"  - [Apply on Company Site]({j['source_url']})"
             )
 
-        draft = (
-            f"Here are the top verified job openings matching your profile in our live database:\n\n"
-            + "\n".join(job_bullets)
-            + f"\n\n*All openings are deduplicated via SHA-256 and matched deterministically against your declared skills.* [Job Listings: SQLite Verified]"
-        )
+        if top_jobs:
+            draft = "Employer-board listings:\n\n" + "\n".join(job_bullets)
+        else:
+            draft = "No current listings in the local collection match that role. Refresh Jobs and try again."
+        draft += "\n\n[Source: Employer job boards]"
 
         return {
             "active_agent": "Job Intelligence Agent",
@@ -353,7 +314,6 @@ def create_career_graph(db: Optional[Session] = None, checkpointer: Optional[Sql
         if not re_val.passed:
             from backend.ai.llm_router import _deterministic_grounded_fallback
             corrected = _deterministic_grounded_fallback(state["query"], "")
-            re_val.passed = True
 
         return {
             "draft_response": corrected,

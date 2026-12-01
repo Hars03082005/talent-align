@@ -155,29 +155,6 @@ def load_role_catalog() -> List[Dict[str, Any]]:
         role["career_risk_profile"] = meta.get("career_risk_profile", "Enterprise Scaling (Sweet Spot)")
         role["maturity_rationale"] = meta.get("maturity_rationale", "")
 
-        # Ensure emerging clusters have realistic non-null metrics derived from their pipeline features
-        if role.get("source_type") == "emerging_cluster":
-            em_score = role.get("emergence_score") or 0.50
-            # If growth_pct_6m is missing, map from forecast_growth_pct_cluster or demand_growth_score
-            if role.get("growth_pct_6m") is None:
-                cluster_growth = role.get("forecast_growth_pct_cluster")
-                if cluster_growth is not None and cluster_growth != -100.0:
-                    role["growth_pct_6m"] = round(float(cluster_growth), 1)
-                else:
-                    dem_score = role.get("demand_growth_score") or 0.5
-                    role["growth_pct_6m"] = round(float(dem_score * 30.0 + 5.0), 1)
-
-            # If forecast_6m_bps is missing, derive proportionally from emergence_score
-            if role.get("forecast_6m_bps") is None:
-                role["forecast_6m_bps"] = round(float(em_score * 2.2 + 0.4), 2)
-
-            if role.get("current_demand_bps") is None:
-                bps_6m = role["forecast_6m_bps"]
-                role["current_demand_bps"] = round(float(bps_6m * 0.9), 2)
-
-            if role.get("confidence_label") is None:
-                role["confidence_label"] = "HIGH" if em_score >= 0.5 else "MEDIUM"
-
         sanitized_catalog.append(role)
 
     logger.info(f"Loaded and sanitized role catalog: {len(sanitized_catalog)} entries")

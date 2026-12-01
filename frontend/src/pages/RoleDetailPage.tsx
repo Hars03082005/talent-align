@@ -40,6 +40,20 @@ export const RoleDetailPage: React.FC = () => {
   const [detailedRoadmap, setDetailedRoadmap] = useState<any>(null);
   const [detailedLoading, setDetailedLoading] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'market' | 'skills' | 'roadmap' | 'stresstest'>('market');
+  const [stress, setStress] = useState<Awaited<ReturnType<typeof api.getRoleStress>> | null>(null);
+  const [stressStatus, setStressStatus] = useState('Loading skill scenario…');
+  useEffect(() => {
+    if (!roleId || activeTab !== 'stresstest') return;
+    let current = true;
+    setStress(null);
+    setStressStatus('Loading skill scenario…');
+    api.getRoleStress(roleId).then(result => {
+      if (current) setStress(result);
+    }).catch(() => {
+      if (current) setStressStatus('No scenario result is available for this role.');
+    });
+    return () => { current = false; };
+  }, [roleId, activeTab]);
   const [loading, setLoading] = useState<boolean>(true);
   const [completedItems, setCompletedItems] = useState<Record<string, boolean>>({});
 
@@ -48,7 +62,7 @@ export const RoleDetailPage: React.FC = () => {
       if (!roleId) return;
       setLoading(true);
       try {
-        const userSkills = user?.declared_skills || ['Python', 'SQL', 'Docker', 'Git'];
+        const userSkills = user?.declared_skills ?? [];
 
         const [roleData, gapData, roadmapData] = await Promise.all([
           api.getRoleDetail(roleId).catch(() => null),
@@ -80,7 +94,7 @@ export const RoleDetailPage: React.FC = () => {
     if (!roleId) return;
     setDetailedLoading(true);
     try {
-      const userSkills = user?.declared_skills || ['Python', 'SQL', 'Docker', 'Git'];
+      const userSkills = user?.declared_skills ?? [];
       const data = await api.getDetailedRoadmap({
         role_id: roleId,
         user_skills: userSkills,
@@ -106,16 +120,11 @@ export const RoleDetailPage: React.FC = () => {
   const roleName = role?.role_name || roleId || 'Role Intelligence';
   const isEmerging = role?.source_type === 'emerging_cluster';
 
-  // Real non-hardcoded trajectory numbers
-  const currentBps = role?.current_demand_bps ?? (role?.forecast_6m_bps ? Number((role.forecast_6m_bps * 0.9).toFixed(2)) : 1.2);
-  const forecast6m = role?.forecast_6m_bps ?? Number((currentBps * 1.15).toFixed(2));
-  const forecast12m = role?.forecast_12m_bps ?? Number((forecast6m * 1.12).toFixed(2));
-
   const forecastChartData = [
-    { period: 'Current', demand: currentBps },
-    { period: '+6 Months', demand: forecast6m },
-    { period: '+12 Months', demand: forecast12m },
-  ];
+    { period: 'Historical baseline', demand: role?.current_demand_bps },
+    { period: '+6 Months', demand: role?.forecast_6m_bps },
+    { period: '+12 Months', demand: role?.forecast_12m_bps },
+  ].filter(point => point.demand != null);
 
   const completedCount = Object.values(completedItems).filter(Boolean).length;
 
@@ -172,7 +181,7 @@ export const RoleDetailPage: React.FC = () => {
                 6M Demand Forecast
               </span>
               <span className="text-base font-bold text-slate-900">
-                {role?.forecast_6m_bps !== undefined ? `${role.forecast_6m_bps} bps` : `${forecast6m} bps`}
+                {role?.forecast_6m_bps != null ? `${role.forecast_6m_bps} bps` : 'Unavailable'}
               </span>
             </div>
             <div>
@@ -428,13 +437,10 @@ export const RoleDetailPage: React.FC = () => {
           <div className="space-y-2">
             <span className="text-xs font-semibold text-emerald-700 uppercase tracking-wider flex items-center space-x-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              <span>Skills Already Possessed ({skillGap?.possessed_skills?.length || 4})</span>
+              <span>Skills Already Possessed ({skillGap?.possessed_skills?.length ?? 0})</span>
             </span>
             <div className="flex flex-wrap gap-2 pt-1">
-              {(skillGap?.possessed_skills && skillGap.possessed_skills.length > 0
-                ? skillGap.possessed_skills
-                : ['Python', 'SQL', 'Docker', 'Git']
-              ).map((skill, idx) => (
+              {(skillGap?.possessed_skills ?? []).map((skill, idx) => (
                 <span key={idx} className="text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1 rounded-md">
                   {skill}
                 </span>
@@ -446,13 +452,10 @@ export const RoleDetailPage: React.FC = () => {
           <div className="space-y-2 pt-2">
             <span className="text-xs font-semibold text-amber-700 uppercase tracking-wider flex items-center space-x-1.5">
               <TrendingUp className="w-4 h-4 text-amber-600" />
-              <span>Missing Core Skills to Acquire ({skillGap?.missing_skills?.length || 3})</span>
+              <span>Missing Core Skills to Acquire ({skillGap?.missing_skills?.length ?? 0})</span>
             </span>
             <div className="flex flex-wrap gap-2 pt-1">
-              {(skillGap?.missing_skills && skillGap.missing_skills.length > 0
-                ? skillGap.missing_skills
-                : ['Kubernetes', 'Terraform', 'CI/CD Pipelines']
-              ).map((skill, idx) => (
+              {(skillGap?.missing_skills ?? []).map((skill, idx) => (
                 <span key={idx} className="text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-md">
                   {skill}
                 </span>
@@ -464,13 +467,10 @@ export const RoleDetailPage: React.FC = () => {
           <div className="space-y-2 pt-2">
             <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider flex items-center space-x-1.5">
               <Sparkles className="w-4 h-4 text-slate-400" />
-              <span>Frontier Emerging Skills ({role?.frontier_skills?.length || 3})</span>
+              <span>Frontier Emerging Skills ({role?.frontier_skills?.length ?? 0})</span>
             </span>
             <div className="flex flex-wrap gap-2 pt-1">
-              {(role?.frontier_skills && role.frontier_skills.length > 0
-                ? role.frontier_skills
-                : ['Large Language Model', 'eBPF Observability', 'FinOps Cloud Economics']
-              ).map((skill, idx) => (
+              {(role?.frontier_skills ?? []).map((skill, idx) => (
                 <span key={idx} className="text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200 px-3 py-1 rounded-md">
                   {skill}
                 </span>
@@ -617,14 +617,7 @@ export const RoleDetailPage: React.FC = () => {
           ) : (
             /* Deterministic Roadmap View */
             <div className="relative border-l border-slate-200 ml-4 space-y-8 py-2">
-              {(roadmap?.stages && roadmap.stages.length > 0
-                ? roadmap.stages
-                : [
-                    { stage: 'Foundational Systems & Core Stack', skills: skillGap?.missing_skills?.slice(0, 2) || ['Python', 'SQL'] },
-                    { stage: 'System Orchestration & Integration', skills: skillGap?.missing_skills?.slice(2, 4) || ['Distributed Systems', 'Cloud'] },
-                    { stage: 'Frontier Architecture & Production Readiness', skills: skillGap?.missing_skills?.slice(4) || ['Observability', 'Security'] },
-                  ]
-              ).map((stg: any, idx: number) => (
+              {(roadmap?.stages ?? []).map((stg: any, idx: number) => (
                 <div key={idx} className="relative pl-6 space-y-2">
                   <div className={`absolute -left-2 top-0.5 w-4 h-4 rounded-full border-2 border-white shadow-xs ${idx === 0 ? 'bg-indigo-600' : 'bg-slate-300'}`} />
                   <div className="flex items-center space-x-2">
@@ -665,72 +658,18 @@ export const RoleDetailPage: React.FC = () => {
 
       {/* TAB 4: AI Stress Test */}
       {activeTab === 'stresstest' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-2xs space-y-6">
-          <div>
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              AI Automation Vulnerability & Antifragility Breakdown
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Assesses role skills against autonomous LLM code generation and workflow replacement risk.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Category 1: High Vulnerability */}
-            <div className="bg-rose-50/60 border border-rose-200 rounded-lg p-4 space-y-2">
-              <span className="text-xs font-bold text-rose-800 uppercase tracking-wider flex items-center space-x-1.5">
-                <ShieldAlert className="w-4 h-4 text-rose-600" />
-                <span>High Automation Risk (Half-life: 1-2 yrs)</span>
-              </span>
-              <p className="text-xs text-rose-700 leading-relaxed">
-                Repetitive boilerplate generation, basic regex parsing, unit test scaffolding, and standard CRUD API wrappers.
-              </p>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {['Standard CRUD', 'Basic Unit Tests', 'JSON Mapping'].map((s, idx) => (
-                  <span key={idx} className="text-[11px] font-medium bg-white text-rose-800 border border-rose-200 px-2 py-0.5 rounded">
-                    {s}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Category 2: Augmented Skills */}
-            <div className="bg-amber-50/60 border border-amber-200 rounded-lg p-4 space-y-2">
-              <span className="text-xs font-bold text-amber-800 uppercase tracking-wider flex items-center space-x-1.5">
-                <Zap className="w-4 h-4 text-amber-600" />
-                <span>AI-Augmented (Velocity Boost: 3-5x)</span>
-              </span>
-              <p className="text-xs text-amber-700 leading-relaxed">
-                Code refactoring, Kubernetes Helm templating, CI/CD pipeline writing, and performance profiling.
-              </p>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {['Kubernetes Configs', 'Terraform Modules', 'Pipeline Tuning'].map((s, idx) => (
-                  <span key={idx} className="text-[11px] font-medium bg-white text-amber-800 border border-amber-200 px-2 py-0.5 rounded">
-                    {s}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Category 3: Antifragile Skills */}
-            <div className="bg-emerald-50/60 border border-emerald-200 rounded-lg p-4 space-y-2">
-              <span className="text-xs font-bold text-emerald-800 uppercase tracking-wider flex items-center space-x-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>Antifragile Core (Gains Value with AI)</span>
-              </span>
-              <p className="text-xs text-emerald-700 leading-relaxed">
-                Distributed systems topology, zero-trust security architecture, fault-tolerant telemetry, and high-concurrency consensus.
-              </p>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {['System Topology', 'Failure Modes', 'Security Governance'].map((s, idx) => (
-                  <span key={idx} className="text-[11px] font-medium bg-white text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded">
-                    {s}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <h3 className="text-sm font-bold">AI automation scenario</h3>
+          <p className="text-xs text-slate-600">The score applies the project’s scenario assumptions to this role’s documented skills. It is a simulation.</p>
+          {stress ? (
+            <>
+              <p className="text-sm font-semibold">Resilience score {stress.antifragility_score} / 100</p>
+              <ul className="text-sm space-y-1">
+                {stress.skills.map(skill => <li key={skill.skill}>{skill.skill} · {skill.shock_risk} / 100 exposure</li>)}
+              </ul>
+            </>
+          ) : <p className="text-sm text-slate-600">{stressStatus}</p>}
+        </section>
       )}
     </div>
   );

@@ -18,6 +18,7 @@ import requests
 from backend.ai.model_config import (
     GENERATOR_MODEL,
     OLLAMA_BASE_URL,
+    OLLAMA_NUM_CTX,
     OLLAMA_TIMEOUT,
     ROUTER_MODEL,
     VALID_INTENTS,
@@ -91,6 +92,7 @@ def _call_ollama(
     system: Optional[str] = None,
     json_format: bool = False,
     timeout: float = OLLAMA_TIMEOUT,
+    num_predict: int = 768,
 ) -> Optional[str]:
     """Call Ollama /api/generate endpoint with timeout and error handling, falling back to Gemini if available."""
     url = f"{OLLAMA_BASE_URL.rstrip('/')}/api/generate"
@@ -101,6 +103,9 @@ def _call_ollama(
         "options": {
             "temperature": 0.1 if json_format else 0.3,
             "top_p": 0.9,
+            "num_ctx": OLLAMA_NUM_CTX,
+            "num_predict": num_predict,
+            "use_mmap": True,
         },
     }
     if system:
@@ -161,6 +166,7 @@ def classify_intent(query: str) -> str:
         system=system_prompt,
         json_format=True,
         timeout=OLLAMA_TIMEOUT,
+        num_predict=64,
     )
 
     if raw_response:
@@ -207,6 +213,7 @@ def generate_response(
         system=sys_instruction,
         json_format=False,
         timeout=OLLAMA_TIMEOUT,
+        num_predict=256,
     )
 
     if llm_out:
@@ -224,9 +231,7 @@ def _deterministic_grounded_fallback(prompt: str, context: Optional[str]) -> str
             "Please specify a known role (e.g., 'MLOps Engineer', 'Cloud Architect') or complete the BAIO profiling assessment."
         )
 
-    return (
-        "### Verified Career Intelligence Insights\n\n"
-        "Based strictly on verified platform data and machine learning evaluation:\n\n"
-        f"{context.strip()}\n\n"
-        "**Note:** Verified against the 60-role catalog and ML demand forecasting models."
-    )
+    summary = context.split("Retrieved evidence:", 1)[0].split("Verified Catalog Knowledge & Project Guides:", 1)[0].strip()
+    if not summary:
+        return "The language model is unavailable. Open the role explorer to read the retrieved career information. [Role Catalog]"
+    return f"The language model is unavailable. Here is the available catalog and candidate evidence.\n\n{summary}\n\n[Role Catalog]"

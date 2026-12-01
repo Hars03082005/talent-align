@@ -29,6 +29,15 @@ def _normalize_skill(s: str) -> str:
     return s.lower().strip()
 
 
+def _unique_skills(skills):
+    unique = {}
+    for skill in skills:
+        key = _normalize_skill(skill)
+        if key:
+            unique.setdefault(key, skill)
+    return list(unique.values())
+
+
 def compute_skill_gap(
     role: Dict[str, Any],
     user_skills: Optional[List[str]] = None,
@@ -51,9 +60,8 @@ def compute_skill_gap(
     """
     user_skills_set = {_normalize_skill(s) for s in (user_skills or [])}
 
-    required_skills = role.get("required_skills") or []
-    frontier_skills = role.get("frontier_skills") or []
-    all_role_skills = role.get("all_skills") or required_skills
+    required_skills = _unique_skills(role.get("required_skills") or [])
+    frontier_skills = _unique_skills(role.get("frontier_skills") or [])
 
     if not required_skills:
         return {

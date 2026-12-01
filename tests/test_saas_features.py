@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 from backend.database import get_db, init_db, get_session
 from backend.db_models import User, JobListing
+from backend.db_repository import upsert_job_listing
 
 client = TestClient(app)
 
@@ -25,6 +26,14 @@ client = TestClient(app)
 @pytest.fixture(scope="module", autouse=True)
 def setup_test_db():
     init_db()
+    with get_session() as db:
+        upsert_job_listing(db, {
+            "content_hash": "saas-test-job-001", "source": "Greenhouse-test",
+            "title": "Software Engineer", "company": "Test Employer", "location": "Remote",
+            "work_mode": "Remote", "required_skills": ["Python", "Docker"],
+            "source_url": "https://example.test/jobs/1", "description": "Software engineering fixture.",
+        })
+
 
 
 def test_market_overview_endpoint():

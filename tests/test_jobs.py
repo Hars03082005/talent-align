@@ -13,10 +13,30 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
-from backend.jobs.collector import generate_content_hash, CURATED_SEED_JOBS
+from backend.jobs import collector
+from backend.jobs.collector import generate_content_hash
 from backend.jobs.matcher import compute_job_match
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def employer_jobs(monkeypatch):
+    from backend.database import SessionLocal
+
+    def sample(board):
+        record = collector.listing_record({
+            "id": 42, "title": "Software Engineer", "absolute_url": "https://example.test/jobs/42",
+            "location": {"name": "Bengaluru, India"},
+            "content": "<h2>Minimum qualifications</h2><p>Python</p><h2>Preferred qualifications</h2><p>Docker</p><h2>Benefits</h2><p>AWS</p>",
+        }, board, [])
+        assert record["required_skills"] == ["Python"]
+        assert record["preferred_skills"] == ["Docker"]
+        return [record]
+
+    monkeypatch.setattr(collector, "fetch_greenhouse_jobs", sample)
+    with SessionLocal() as db:
+        assert collector.run_job_collection(db)["jobs_fetched"] == len(collector.BOARDS)
 
 
 def test_sha256_content_hash_deduplication():
@@ -64,7 +84,7 @@ def test_jobs_search_endpoint():
     first_job = data["jobs"][0]
     assert "title" in first_job
     assert "company" in first_job
-    assert "match_score" in first_job
+    assert first_job["match_score"] is None
     assert "matching_skills" in first_job
     assert "missing_skills" in first_job
 
@@ -102,6 +122,8 @@ def test_jobs_save_and_retrieve_saved():
     saved_list = get_resp.json()
     assert len(saved_list) >= 1
     assert any(j["id"] == target_job_id and j.get("application_status") == "applied" for j in saved_list)
+    assert client.delete(f"/jobs/saved/{test_user_id}/{target_job_id}").status_code == 200
+    assert client.get(f"/jobs/saved/{test_user_id}").json() == []
 
 
 def test_jobs_refresh_endpoint():
@@ -112,3 +134,20 @@ def test_jobs_refresh_endpoint():
     assert data["status"] == "success"
     assert "summary" in data
     assert data["summary"]["jobs_fetched"] > 0
+
+
+def test_partial_refresh_only_expires_successful_board(monkeypatch):
+    from backend.database import SessionLocal
+    from backend.db_models import JobListing
+
+    def fetch(board):
+        if board == collector.BOARDS[0]:
+            return []
+        raise OSError("board temporarily unavailable")
+
+    monkeypatch.setattr(collector, "fetch_greenhouse_jobs", fetch)
+    with SessionLocal() as db:
+        result = collector.run_job_collection(db)
+        assert result["status"] == "partial"
+        assert not db.query(JobListing).filter_by(source="Greenhouse-" + collector.BOARDS[0]["token"]).first().is_active
+        assert db.query(JobListing).filter_by(source="Greenhouse-" + collector.BOARDS[1]["token"]).first().is_active

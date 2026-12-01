@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 
 from backend.ai.graph.state import AgentState
 from backend.ai.graph.workflow import create_career_graph
+from uuid import uuid4
+from starlette.concurrency import run_in_threadpool
 from backend.ai.llm_router import _call_ollama
 from backend.ai.model_config import GENERATOR_MODEL, OLLAMA_TIMEOUT
 from backend.ai.rag.retriever import retrieve_chunks
@@ -79,9 +81,9 @@ async def ai_chat_endpoint(payload: AIChatInput, db: Session = Depends(get_db)) 
         "retry_count": 0,
     }
 
-    thread_id = payload.session_id or payload.user_id or "default_thread"
+    thread_id = f"{payload.user_id}:{payload.session_id or 'copilot'}" if payload.user_id else uuid4().hex
     config = {"configurable": {"thread_id": thread_id}}
-    result = graph.invoke(initial_state, config=config)
+    result = await run_in_threadpool(graph.invoke, initial_state, config=config)
 
     answer = result.get("final_response") or result.get("draft_response") or "Unable to process query."
     tools_used = result.get("tools_used", [])
@@ -167,9 +169,9 @@ class DetailedRoadmapResponse(BaseModel):
     role_id: str
     role_name: str
     phases: List[PhaseCurriculum]
-    grounded_via_rag: bool = True
-    validation_passed: bool = True
-    method_note: str = "Grounded via Hybrid RAG + Qwen 2.5 7B + Python Validator"
+    grounded_via_rag: bool = False
+    validation_passed: bool = False
+    method_note: str = "Career catalog"
 
 
 @router.post("/roadmap/detailed", response_model=DetailedRoadmapResponse)
@@ -191,14 +193,14 @@ async def detailed_ai_roadmap_endpoint(payload: DetailedRoadmapRequest) -> Detai
     role_name = sanitize_role_name(role.get("role_id", payload.role_id), raw_name)
 
     # Missing skills computation
-    missing = payload.missing_skills
+    gap = compute_skill_gap(role, payload.user_skills)
+    missing = gap["need_to_learn"]
+    if not gap["data_available"]:
+        return DetailedRoadmapResponse(role_id=payload.role_id, role_name=role_name, phases=[],
+                                       method_note="The catalog has no required-skill evidence for this role.")
     if not missing:
-        gap = compute_skill_gap(role, payload.user_skills)
-        missing = gap.get("need_to_learn", [])
-    if not missing:
-        missing = role.get("required_skills", [])[:6]
-    if not missing:
-        missing = ["Core Foundations", "Systems Architecture", "Advanced Implementation"]
+        return DetailedRoadmapResponse(role_id=payload.role_id, role_name=role_name, phases=[],
+                                       method_note="Your confirmed skills cover the catalog requirements.")
 
     # Hybrid RAG retrieval for learning resources
     rag_query = f"Learning curriculum, documentation, and project resources for {role_name} skills {', '.join(missing[:4])}"
@@ -274,7 +276,8 @@ async def detailed_ai_roadmap_endpoint(payload: DetailedRoadmapRequest) -> Detai
             phases = []
 
     # Grounded fallback if Ollama times out or returns malformed output
-    if len(phases) < 3:
+    generated = len(phases) == 3 and all(phase.skills_covered and set(phase.skills_covered) <= set(missing) for phase in phases)
+    if not generated:
         role_family = role.get("role_family", "Artificial Intelligence & Machine Learning")
         family_projs = ROLE_FAMILY_PROJECTS.get(role_family, [
             f"Build an end-to-end {role_name} prototype with automated CI/CD",
@@ -361,7 +364,7 @@ async def detailed_ai_roadmap_endpoint(payload: DetailedRoadmapRequest) -> Detai
         role_id=payload.role_id,
         role_name=role_name,
         phases=phases,
-        grounded_via_rag=True,
-        validation_passed=True,
-        method_note="Grounded via Hybrid RAG + Qwen 2.5 7B + Python Validator",
+        grounded_via_rag=generated and bool(rag_chunks),
+        validation_passed=generated,
+        method_note="Generated roadmap with catalog-checked phase skills" if generated else "Deterministic roadmap from the catalog skill gap",
     )

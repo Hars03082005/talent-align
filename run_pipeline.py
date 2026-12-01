@@ -295,6 +295,8 @@ if __name__ == "__main__":
         from src.evaluation.emerging_backtest import run_multi_cutoff_backtest
 
         jobs = load_all_jobs(CFG)
+        if jobs.empty:
+            parser.error("No raw job postings available. Restore the source files configured in config/pipeline_config.yaml before running the emergence backtest.")
         _, embeddings, title_to_idx, jobs = generate_or_load_embeddings(jobs)
         bt = run_multi_cutoff_backtest(jobs, embeddings, title_to_idx)
         print("\n=== MULTI-CUTOFF BACKTEST RESULTS ===")

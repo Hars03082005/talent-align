@@ -1080,22 +1080,9 @@ if __name__ == "__main__":
     write_dataset_registry()
     write_data_usage_guide()
 
-    print("\n=== PHASE 3: KNOWN ROLE MODEL COMPARISON ===")
-    write_model_comparison()
-
-    print("\n=== PHASE 4B: DISCOVERY ABLATION ===")
-    write_discovery_ablation()
-
-    print("\n=== PHASE 5: EMERGING ROLE BACKTEST ===")
-    write_backtest_report()
-
-    print("\n=== PHASE 6: EMERGENCE SCORE ABLATION ===")
-    write_emergence_ablation()
+    print("\nSkipping legacy fixed-value benchmark writers. Run python -m scripts.train_models or python run_pipeline.py --backtest for measured outputs.")
 
     print("\n=== PHASE 8: ROLE-SKILL INTELLIGENCE ===")
     write_role_skill_intelligence()
 
-    print("\n=== PHASE 3: KNOWN ROLE FORECASTING REPORT ===")
-    write_forecasting_report()
-
-    print("\nAll Phase 1-8 artifacts written successfully.")
+    print("\nReference artifacts written.")

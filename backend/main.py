@@ -81,8 +81,6 @@ from backend.models import (
     UserResponse,
     UserUpdate,
     # New SaaS Job Intelligence Schemas
-    AIChatRequest,
-    AIChatResponse,
     ActionPlanGenerateRequest,
     ActionPlanItemDTO,
     ActionPlanItemUpdate,
@@ -100,7 +98,6 @@ from backend.models import (
 )
 from backend.services import (
     action_plan_service,
-    ai_assistant_service,
     job_service,
     matching_service,
     resume_service,
@@ -159,12 +156,6 @@ async def lifespan(app: FastAPI):
     try:
         init_db()
         logger.info("SQLite application database initialized.")
-        # Ensure authentic jobs are ingested from Adzuna dataset
-        db = next(get_db())
-        try:
-            job_service.ensure_jobs_ingested(db)
-        finally:
-            db.close()
         # Start APScheduler background sync for daily jobs
         from backend.jobs.scheduler import start_job_scheduler, stop_job_scheduler
         start_job_scheduler()
@@ -1101,6 +1092,16 @@ async def get_known_roles_endpoint() -> List[RoleSummary]:
     ]
 
 
+@app.get("/roles/{role_id}/stress-test", tags=["Roles"])
+def get_role_stress_test(role_id: str):
+    from src.analytics.ai_stress_tester import AIStressTester
+
+    role = get_role_by_id(role_id)
+    if not role or not role.get("required_skills"):
+        raise HTTPException(status_code=404, detail="Skill evidence is unavailable for this role.")
+    return AIStressTester().evaluate_skills(role["required_skills"])
+
+
 @app.get("/roles/{role_id}", response_model=RoleDetail, tags=["Roles"])
 async def get_role_detail(role_id: str) -> RoleDetail:
     """Get full details for a specific role by ID or name."""
@@ -1518,25 +1519,3 @@ async def update_action_item_status_endpoint(
     if not updated:
         raise HTTPException(status_code=404, detail="Action plan item not found.")
     return {"status": "updated", "item_id": item_id, "new_status": payload.status}
-
-
-# ── 4. Grounded AI Career Assistant ────────────────────────────────────────────
-
-@app.post("/ai/chat", response_model=AIChatResponse, tags=["AI Assistant"])
-async def ai_career_assistant_chat(
-    payload: AIChatRequest,
-    db: Session = Depends(get_db),
-) -> AIChatResponse:
-    """
-    Grounded AI Career Assistant powered by RAG over verified job listings,
-    candidate profiles, skill gap analysis, and 60-role forecast models.
-    """
-    user = db.query(User).filter(User.id == payload.user_id).first() if payload.user_id else None
-    return ai_assistant_service.answer_career_query(
-        db=db,
-        user=user,
-        message=payload.message,
-        job_id=payload.job_id,
-        context=payload.context,
-    )
-

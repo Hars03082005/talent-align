@@ -43,54 +43,39 @@ def _get_known_role_names() -> Set[str]:
     return names
 
 
-def _extract_numbers_from_context(ml_context: Dict[str, Any]) -> List[float]:
-    """Recursively collect all numerical ground truth metrics from ml_context."""
-    numbers: List[float] = []
-
-    def _walk(item: Any):
-        if isinstance(item, (int, float)):
-            # Ignore boolean (which is subclass of int) and zero
-            if not isinstance(item, bool):
-                numbers.append(round(float(item), 2))
-        elif isinstance(item, dict):
-            for v in item.values():
-                _walk(v)
-        elif isinstance(item, list):
-            for v in item:
-                _walk(v)
-
-    _walk(ml_context)
-    return numbers
+_METRIC = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*(%|bps\b)", re.I)
+_ROLE_ID = re.compile(r"\b(?:ROLE|CLUSTER)_\d+\b", re.I)
+_PERCENT_FIELDS = {
+    "growth_pct", "growth_pct_6m", "growth_pct_12m", "skill_overlap_pct",
+    "match_score", "job_matches", "personal_fit", "current_readiness", "future_potential", "final_score",
+}
 
 
-def _extract_metric_numbers_from_text(text: str) -> List[float]:
-    """Extract percentages and basis points stated in the text (e.g., 28.5%, -4.2%, 180 bps)."""
-    found: List[float] = []
+def _grounded_metrics(context):
+    metrics = {"%": [], "bps": []}
 
-    # Match percentages: e.g. 85%, 28.5%, -12%
-    pct_matches = re.findall(r"([+-]?\d+(?:\.\d+)?)\s*%", text)
-    for m in pct_matches:
-        try:
-            found.append(round(float(m), 2))
-        except ValueError:
-            pass
+    def collect(value, key=""):
+        if isinstance(value, dict):
+            for name, item in value.items():
+                collect(item, name)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item, key)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            if key.endswith("_bps"):
+                metrics["bps"].append(value)
+            elif key in _PERCENT_FIELDS:
+                metrics["%"].append(value)
 
-    # Match basis points: e.g. 180 bps, +45.2 bps
-    bps_matches = re.findall(r"([+-]?\d+(?:\.\d+)?)\s*bps\b", text, re.IGNORECASE)
-    for m in bps_matches:
-        try:
-            found.append(round(float(m), 2))
-        except ValueError:
-            pass
-
-    return found
+    collect(context)
+    return metrics
 
 
 def validate_ai_response(
     text: str,
     ml_context: Optional[Dict[str, Any]] = None,
     citations: Optional[List[str]] = None,
-    tolerance: float = 1.0,
+    tolerance: float = 0.01,
 ) -> ValidationResult:
     """
     Validate that:
@@ -104,25 +89,23 @@ def validate_ai_response(
     flagged_roles: List[str] = []
 
     context_dict = ml_context or {}
-    ground_truth_numbers = _extract_numbers_from_context(context_dict)
+    metrics = _grounded_metrics(context_dict)
 
-    # 1. Number Verification (% and bps)
-    extracted_nums = _extract_metric_numbers_from_text(text)
-    for num in extracted_nums:
-        # Check if number matches any ground truth within tolerance
-        matched = any(abs(num - gt) <= tolerance for gt in ground_truth_numbers)
-        if matched:
-            verified_numbers.append(num)
+    for claim in _METRIC.finditer(text):
+        written, unit = claim.groups()
+        value = float(written)
+        precision = len(written.partition(".")[2])
+        max_error = max(tolerance, 0.5 * 10 ** -precision)
+        if any(abs(value - known) <= max_error for known in metrics[unit.lower()]):
+            verified_numbers.append(value)
         else:
-            # Check if it might be an integer rounding of a float
-            alt_matched = any(abs(round(num) - round(gt)) <= 1.0 for gt in ground_truth_numbers)
-            if alt_matched:
-                verified_numbers.append(num)
-            else:
-                flagged_numbers.append(num)
-                violations.append(
-                    f"Hallucinated or ungrounded metric detected: {num} (not found in ML context)."
-                )
+            flagged_numbers.append(value)
+            violations.append(f"Ungrounded metric: {written} {unit} is absent from metric fields in the supplied evidence.")
+
+    catalog_ids = {role["role_id"].upper() for role in load_role_catalog() if role.get("role_id")}
+    for identifier in sorted({match.upper() for match in _ROLE_ID.findall(text)} - catalog_ids):
+        flagged_roles.append(identifier)
+        violations.append(f"Unknown role identifier: {identifier}.")
 
     # 2. Role Name Verification
     known_roles = _get_known_role_names()

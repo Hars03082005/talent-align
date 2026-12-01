@@ -191,35 +191,5 @@ def load_curated_rag_corpus() -> List[RAGChunk]:
             )
         )
 
-    # 4. Cleaned, Normalized Job Descriptions from job_listings
-    try:
-        from backend.database import SessionLocal
-        from backend.db_models import JobListing
-
-        with SessionLocal() as db:
-            jobs = db.query(JobListing).filter(JobListing.is_active == True).limit(50).all()
-            for job in jobs:
-                req_s = ", ".join(job.get_required_skills()[:6])
-                pref_s = ", ".join(job.get_preferred_skills()[:4])
-                job_text = (
-                    f"Live Job Opportunity: {job.title} at {job.company}. Location: {job.location} ({job.work_mode}). "
-                    f"Experience Level: {job.experience_level}. "
-                    f"Required Skills: {req_s}. "
-                    f"Preferred Skills: {pref_s}. "
-                    f"Application URL: {job.source_url}."
-                )
-                chunks.append(
-                    RAGChunk(
-                        chunk_id=f"job_{job.id}",
-                        text=job_text,
-                        role_id=job.canonical_role_id or "general_job",
-                        role_name=job.title,
-                        section="job_posting",
-                        source="job_listings",
-                    )
-                )
-    except Exception as e:
-        # Graceful fallback if SQLite is uninitialized or empty
-        pass
-
+    # Mutable vacancy data is read directly from the job tool.
     return chunks

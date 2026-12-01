@@ -1,16 +1,7 @@
 import catalog from '../src/workspace/catalog.generated.json';
 import type { Feed, Job } from '../src/workspace/model';
 
-const boards = [
-  { token: 'databricks', company: 'Databricks' },
-  { token: 'gitlab', company: 'GitLab' },
-  { token: 'mongodb', company: 'MongoDB' },
-  { token: 'rubrik', company: 'Rubrik' },
-  { token: 'okta', company: 'Okta' },
-  { token: 'twilio', company: 'Twilio' },
-  { token: 'stripe', company: 'Stripe' },
-  { token: 'coinbase', company: 'Coinbase' },
-];
+import boards from '../../config/employer_boards.json';
 
 type Board = typeof boards[number];
 type Listing = {

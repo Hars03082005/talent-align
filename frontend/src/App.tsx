@@ -1,7 +1,7 @@
 // frontend/src/App.tsx
 
 import React, { useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useMatch } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { UserProvider, useUser } from './store/userContext';
 import { Navbar } from './components/Navbar';
@@ -22,12 +22,8 @@ const queryClient = new QueryClient({
 // ─── App Shell (Sidebar + Navbar + CopilotDrawer) ────────────────────────────
 const AppShell: React.FC<{ children: React.ReactNode; title?: string }> = ({ children, title }) => {
   const [copilotOpen, setCopilotOpen] = useState(false);
-  const [currentRoleId, setCurrentRoleId] = useState<string | undefined>(undefined);
+  const currentRoleId = useMatch('/roles/:roleId')?.params.roleId;
   const { userId, sessionId } = useUser();
-
-  // Expose setCurrentRoleId via a simple data attr on the shell element so
-  // RoleDetailPage can signal it (optional wiring — no-op if not used).
-  void setCurrentRoleId;
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50 font-sans text-slate-900 selection:bg-indigo-600 selection:text-white">
