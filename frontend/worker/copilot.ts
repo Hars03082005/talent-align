@@ -1,17 +1,38 @@
 export interface CopilotEnv {
   TALENTALIGN_API_ORIGIN?: string;
   TALENTALIGN_COPILOT_TOKEN?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
+}
+
+async function signedIn(request: Request, env: CopilotEnv) {
+  if (!env.SUPABASE_URL && !env.SUPABASE_PUBLISHABLE_KEY) {
+    return Boolean(request.headers.get('oai-authenticated-user-id'));
+  }
+  const authorization = request.headers.get('authorization');
+  if (!authorization?.startsWith('Bearer ') || !env.SUPABASE_URL?.startsWith('https://') ||
+      !env.SUPABASE_PUBLISHABLE_KEY?.startsWith('sb_publishable_')) return false;
+  try {
+    const response = await fetch(new URL('/auth/v1/user', env.SUPABASE_URL), {
+      headers: { authorization, apikey: env.SUPABASE_PUBLISHABLE_KEY },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    return response.ok && typeof (await response.json() as { id?: unknown }).id === 'string';
+  } catch {
+    return false;
+  }
 }
 
 export async function hostedCopilot(request: Request, env: CopilotEnv) {
   const headers = { 'Cache-Control': 'private, no-store' };
   const reply = (error: string, status: number) => Response.json({ error }, { headers, status });
   if (request.method !== 'POST') return new Response(null, { headers: { ...headers, Allow: 'POST' }, status: 405 });
-  if (!request.headers.get('oai-authenticated-user-id')) return reply('Sign in to use Copilot.', 401);
   const origin = request.headers.get('origin');
   if ((origin && origin !== new URL(request.url).origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
     return reply('Origin not allowed.', 403);
   }
+  if (!await signedIn(request, env)) return reply('Sign in to use Copilot.', 401);
   if (!env.TALENTALIGN_API_ORIGIN || !env.TALENTALIGN_COPILOT_TOKEN) return reply('Copilot is unavailable on this deployment.', 503);
   if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return reply('Expected JSON.', 415);
   if (Number(request.headers.get('content-length')) > 8192) return reply('Copilot request is too large.', 413);

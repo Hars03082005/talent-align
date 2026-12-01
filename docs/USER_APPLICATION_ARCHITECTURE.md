@@ -109,3 +109,91 @@ deterministic synthesis ran. The Python runtime owns inference settings
 `OLLAMA_BASE_URL`, `ROUTER_MODEL`, `GENERATOR_MODEL`, and optional
 `GEMINI_API_KEY`. The Site reports unavailability when the service cannot
 be reached. The job explorer, role matches, gaps, and roadmaps run independently.
+
+## Supabase staging and candidate cutover
+
+The current public Sites release uses ChatGPT sign-in and an opaque,
+Site-specific account ID for D1. In the Supabase build, the candidate identity
+is the Supabase Auth user UUID. PostgREST evaluates the token and Postgres
+scopes candidate table operations to `auth.uid()`. The FastAPI candidate
+workflow receives no browser-supplied user ID. If the Worker is configured for
+Supabase Copilot, it verifies the token against that project's Auth service
+before forwarding a server-authenticated request to FastAPI.
+
+Build settings
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_CANDIDATE_STORE=supabase` | Select Supabase for the candidate UI. Leave unset for the current D1 build. |
+| `VITE_SUPABASE_URL` | HTTPS URL of the Supabase project's API |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable browser key beginning with `sb_publishable_` |
+
+Worker runtime settings
+
+| Variable | Purpose |
+| --- | --- |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Same project and publishable key for hosted Copilot token checks |
+| `TALENTALIGN_D1_READ_ONLY=1` | Disable legacy D1 PUT requests while retaining authenticated reads |
+
+Configure the project's Auth Site URL and redirect allowlist for the staging
+origin and its exact `/jobs` callback. The email flow uses an Auth magic link
+with PKCE. Configure sender delivery for the test accounts. Keep admin and
+database credentials in the operator's authenticated Supabase connection or
+Postgres connection profile. Keep runtime Copilot service credentials on the
+Worker and FastAPI. The upload flow extracts a draft in the browser. Only the
+fields and skills saved through the profile form are persisted.
+
+### Stage and verify
+
+1. Link an authorized Supabase staging project or branch. Apply the two
+   migrations in `supabase/migrations` in timestamp order with
+   `supabase db push`. Run
+   `psql -X -v ON_ERROR_STOP=1 -f tests/supabase_candidate.sql` against a
+   disposable database with the migrations and Auth schema installed. The test
+   writes fixture rows in a transaction and rolls back.
+2. Deploy a staging build with the Supabase build variables. Keep job browsing
+   public. Use two separate browser profiles with the same test account, then
+   switch one to a second account. Compare assessment history, profile,
+   application status, saved jobs, and progress. Exercise a cancelled retake,
+   browser import twice, session expiry and reauthentication, a failed save
+   followed by retry, and an edit against a stale revision.
+3. Preserve a D1 snapshot of `saved_assessments` and, if deployed,
+   `candidate_workspace` before any cutover. The source ID is the Sites
+   identity. Verify control of both identities for each mapping through
+   authenticated sessions or a supported administrative identity record.
+   An opaque ID or an unverified email is insufficient proof. Reconcile
+   duplicate, missing, and conflicting mappings before proceeding.
+4. In a private operator directory, prepare CSV exports with headers
+   `source_id,payload` for `d1_assessment.csv` and `d1_workspace.csv`
+   using the D1 result or state JSON. Use a header-only file where a source
+   table has no rows. Prepare `d1_verified_identity.csv` with
+   `source_id,target_id,verified_at,verification_ref`. The script reads those
+   files from the current directory. Its default run rolls back.
+
+   ```sh
+   psql -X -f /path/to/talent-align/supabase/migrate_d1.sql
+   ```
+
+   Verify counts and inspect sample records with the owners' staging
+   accounts. Resolve preserved destination workspace conflicts before
+   declaring the import complete. The script preserves any existing
+   destination workspace, adds missing assessment attempts idempotently,
+   and leaves a newer completed attempt as the current result.
+5. Rehearse rollback in staging. Keep the D1 export and last D1-capable Site
+   version. If rollback is needed after Supabase writes begin, pause changes,
+   export the Supabase delta with its verified identity links, and reconcile
+   it to D1 before resuming D1 writes. The D1 format holds only the latest
+   assessment. Retain the Supabase attempt history in its backup.
+6. Apply production migrations only after the staged mapping and rollback
+   checks pass. Freeze D1 writes with the runtime flag, export the final
+   delta, rerun the production dry run, and apply with
+   `psql -X -v apply=true -f /path/to/talent-align/supabase/migrate_d1.sql`.
+   Verify counts and authenticated reads before publishing the Supabase
+   build. Keep the D1 read paths and backup available during verification.
+
+Browser-only import is opt-in after sign-in. Existing account profiles and
+job statuses take precedence. Progress is combined. A revision check prevents
+overwriting edits made in another session. Retakes append only on completion.
+The SQL regression test verifies owner isolation and retry semantics locally.
+A real Supabase Auth session and a production D1 identity mapping require
+authorized project access and have yet to be verified.

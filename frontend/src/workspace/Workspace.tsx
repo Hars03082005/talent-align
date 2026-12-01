@@ -12,6 +12,8 @@ import { useSavedAssessment } from './useSavedAssessment';
 import { emptyCandidateState, isCandidateState } from './candidateState';
 import type { CandidateState } from './candidateState';
 import { HostedCopilot } from './HostedCopilot';
+import { SupabaseSignIn } from './SupabaseSignIn';
+import { supabaseCandidate, supabaseEnabled } from './supabaseCandidate';
 import type { Candidate, Feed, Job, Tracked, TrackerStatus } from './model';
 
 function readState<T>(key: string, fallback: T): T {
@@ -52,18 +54,27 @@ function browserState(): CandidateState {
   return { profile: readState('profile', null), saved: readState('saved', []), progress: readState('progress', []) };
 }
 
-async function loadWorkspace(): Promise<AccountWorkspace | null> {
-  const response = await fetch(candidateEndpoint);
-  if (response.status === 401) return null;
-  if (!response.ok) throw new Error('Workspace sync is unavailable.');
-  const value = await response.json();
+async function loadWorkspace(account?: string | null): Promise<AccountWorkspace | null> {
+  let value;
+  if (supabaseEnabled) {
+    if (!supabaseCandidate) throw new Error('Workspace sync is unavailable.');
+    if (!account) return null;
+    const { data, error } = await supabaseCandidate.rpc('read_candidate_workspace');
+    if (error || data?.account !== account) throw new Error('Workspace sync is unavailable.');
+    value = data;
+  } else {
+    const response = await fetch(candidateEndpoint);
+    if (response.status === 401) return null;
+    if (!response.ok) throw new Error('Workspace sync is unavailable.');
+    value = await response.json();
+  }
   if (typeof value.account !== 'string' || !Number.isSafeInteger(value.revision) || !isCandidateState(value.state)) {
     throw new Error('Invalid workspace response.');
   }
   return value;
 }
 
-function Shell({ workspace }: { workspace: AccountWorkspace | null | undefined }) {
+function Shell({ workspace, supabaseAccount }: { workspace: AccountWorkspace | null | undefined; supabaseAccount?: string | null }) {
   const location = useLocation();
   const [state, setState] = useState(() => workspace === null ? browserState() : workspace?.state ?? emptyCandidateState);
   const [synced, setSynced] = useState(state);
@@ -74,7 +85,7 @@ function Shell({ workspace }: { workspace: AccountWorkspace | null | undefined }
   const setProfile = (profile: Candidate) => setState(previous => ({ ...previous, profile }));
   const setSaved = (update: (items: Tracked[]) => Tracked[]) => setState(previous => ({ ...previous, saved: update(previous.saved) }));
   const setProgress = (update: (items: string[]) => string[]) => setState(previous => ({ ...previous, progress: update(previous.progress) }));
-  const assessment = useSavedAssessment(previousAssessment(workspace ? browserState().profile : candidate));
+  const assessment = useSavedAssessment(previousAssessment(workspace ? browserState().profile : candidate), supabaseAccount);
   const profile = assessment.result ? applyAssessment(candidate ?? blankCandidate, assessment.result) : candidate;
   const [planPath, rememberPlan] = useStored('plan', '/plan');
   const [feed, setFeed] = useState<Feed>(snapshot as Feed);
@@ -94,14 +105,24 @@ function Shell({ workspace }: { workspace: AccountWorkspace | null | undefined }
     setSyncing(true);
     setSyncError('');
     try {
-      const response = await fetch(candidateEndpoint, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'X-TalentAlign-Account': workspace.account },
-        body: JSON.stringify({ revision, state }),
-      });
-      if (response.status === 409) throw new Error('The account or workspace changed. Reload to get the latest saved version.');
-      if (!response.ok) throw new Error('Workspace sync failed. Retry to save your changes.');
-      const result = await response.json();
+      let result;
+      if (supabaseEnabled && supabaseCandidate) {
+        const { data, error } = await supabaseCandidate.rpc('write_candidate_workspace', {
+          expected_account: workspace.account, expected_revision: revision, candidate_state: state,
+        });
+        if (error?.code === 'PT409') throw new Error('The account or workspace changed. Reload to get the latest saved version.');
+        if (error) throw new Error('Workspace sync failed. Check your sign-in and retry.');
+        result = data;
+      } else {
+        const response = await fetch(candidateEndpoint, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'X-TalentAlign-Account': workspace.account },
+          body: JSON.stringify({ revision, state }),
+        });
+        if (response.status === 409) throw new Error('The account or workspace changed. Reload to get the latest saved version.');
+        if (!response.ok) throw new Error('Workspace sync failed. Retry to save your changes.');
+        result = await response.json();
+      }
       if (result.account !== workspace.account || result.revision !== revision + 1) throw new Error('Could not confirm the save. Retry to verify it.');
       setRevision(result.revision);
       setSynced(state);
@@ -124,11 +145,18 @@ function Shell({ workspace }: { workspace: AccountWorkspace | null | undefined }
       delete importedProfile.assessmentInterests;
       delete importedProfile.assessmentWorkStyles;
     }
-    setState(previous => ({
-      profile: previous.profile ?? importedProfile,
-      saved: [...previous.saved, ...existing.saved.filter(item => !previous.saved.some(savedItem => savedItem.job.id === item.job.id))],
-      progress: [...new Set([...previous.progress, ...existing.progress])],
-    }));
+    setState(previous => {
+      const knownJobs = new Set(previous.saved.map(item => item.job.id));
+      const addedJobs = existing.saved.filter(item => {
+        if (knownJobs.has(item.job.id)) return false;
+        knownJobs.add(item.job.id);
+        return true;
+      });
+      const profile = previous.profile ?? importedProfile;
+      const progress = [...new Set([...previous.progress, ...existing.progress])];
+      if (profile === previous.profile && !addedJobs.length && progress.length === previous.progress.length) return previous;
+      return { profile, saved: [...previous.saved, ...addedJobs], progress };
+    });
   }
 
   const load = useCallback(async (force = false, signal?: AbortSignal) => {
@@ -192,8 +220,12 @@ function Shell({ workspace }: { workspace: AccountWorkspace | null | undefined }
           {workspace ? <>
             <button type="button" className="button outline" disabled={syncing || state === synced} onClick={() => void saveWorkspace()}>{syncing ? 'Saving…' : syncError ? 'Retry account save' : 'Save workspace to account'}</button>
             <button type="button" className="button outline" onClick={importBrowserState}>Import browser workspace</button>
-            <a href="/signout-with-chatgpt" target="_top">Sign out</a>
-          </> : workspace === null ? <a href="/signin-with-chatgpt" target="_top">Sign in to sync</a> : <span role="status">Workspace sync is unavailable. Changes are available on this page.</span>}
+            {supabaseEnabled
+              ? <button type="button" className="button outline" onClick={() => void supabaseCandidate?.auth.signOut({ scope: 'local' }).then(({ error }) => { if (error) setSyncError('Sign-out failed. Try again.'); })}>Sign out</button>
+              : <a href="/signout-with-chatgpt" target="_top">Sign out</a>}
+          </> : workspace === null
+            ? supabaseEnabled ? <Link to="/signin">Sign in to sync</Link> : <a href="/signin-with-chatgpt" target="_top">Sign in to sync</a>
+            : <span role="status">Workspace sync is unavailable. Changes are available on this page.</span>}
         </div>}
         {syncError && <p role="status">{syncError}</p>}
         {location.pathname === '/assessment' && assessment.importAssessment && <button type="button" className="button outline" disabled={assessment.status === 'saving'} onClick={() => void assessment.importAssessment?.()}>Import this browser's assessment</button>}
@@ -208,6 +240,7 @@ function Shell({ workspace }: { workspace: AccountWorkspace | null | undefined }
           <Route path="/plan" element={new URLSearchParams(location.search).has("role") ? <Navigate replace to={"/roadmap" + location.search}/> : <PlanPage feed={feed} candidate={profile} tracked={saved} progress={progress} toggle={toggleProgress} />} />
           <Route path="/saved" element={<SavedPage tracked={saved} current={Object.fromEntries(feed.jobs.map(job => [job.id, job]))} onStatus={updateStatus} remove={id => setSaved(items => items.filter(item => item.job.id !== id))} />} />
           {builtForSites && <Route path="/copilot" element={<HostedCopilot signedIn={Boolean(workspace)} />} />}
+          {supabaseEnabled && <Route path="/signin" element={supabaseAccount ? <Navigate to="/jobs" replace /> : <SupabaseSignIn />} />}
           <Route path="*" element={<Navigate to="/jobs" replace />} />
         </Routes>
       </main>
@@ -216,17 +249,31 @@ function Shell({ workspace }: { workspace: AccountWorkspace | null | undefined }
 }
 
 export function Workspace() {
-  const [connection, setConnection] = useState<{ loading: boolean; workspace?: AccountWorkspace | null }>({ loading: builtForSites, workspace: builtForSites ? undefined : null });
+  const [supabaseAccount, setSupabaseAccount] = useState<string | null | undefined>(undefined);
+  const [connection, setConnection] = useState<{ loading: boolean; account?: string | null; workspace?: AccountWorkspace | null }>({
+    loading: builtForSites || supabaseEnabled, workspace: builtForSites || supabaseEnabled ? undefined : null,
+  });
   useEffect(() => {
-    if (!builtForSites) return;
+    if (!supabaseEnabled) return;
+    if (!supabaseCandidate) {
+      setSupabaseAccount(null);
+      return;
+    }
+    const { data } = supabaseCandidate.auth.onAuthStateChange((_event, session) => {
+      setSupabaseAccount(session?.user.id ?? null);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+  useEffect(() => {
+    if ((!builtForSites && !supabaseEnabled) || (supabaseEnabled && supabaseAccount === undefined)) return;
     let active = true;
-    void loadWorkspace().then(workspace => {
-      if (active) setConnection({ loading: false, workspace });
+    void loadWorkspace(supabaseAccount).then(workspace => {
+      if (active) setConnection({ loading: false, workspace, account: supabaseAccount });
     }).catch(() => {
-      if (active) setConnection({ loading: false });
+      if (active) setConnection({ loading: false, account: supabaseAccount });
     });
     return () => { active = false; };
-  }, []);
-  if (connection.loading) return <p role="status">Loading career workspace…</p>;
-  return <BrowserRouter><Shell workspace={connection.workspace} /></BrowserRouter>;
+  }, [supabaseAccount]);
+  if (connection.loading || (supabaseEnabled && connection.account !== supabaseAccount)) return <p role="status">Loading career workspace…</p>;
+  return <BrowserRouter><Shell key={supabaseAccount ?? 'browser'} workspace={connection.workspace} supabaseAccount={supabaseAccount} /></BrowserRouter>;
 }

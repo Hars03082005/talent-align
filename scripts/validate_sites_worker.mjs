@@ -102,6 +102,11 @@ assert.deepEqual(await (await candidateGet('alice')).json(), { account: 'alice',
 assert.deepEqual((await (await candidateGet('bob')).json()).state.progress, []);
 assert.equal((await candidatePut('alice', 1, { ...state, progress: [] })).status, 200);
 assert.deepEqual((await (await get('alice')).json()).result, later);
+const readOnly = { ...env, TALENTALIGN_D1_READ_ONLY: '1' };
+assert.equal((await site.fetch(new Request(candidatePath, { headers: user('alice') }), readOnly)).status, 200);
+assert.equal((await site.fetch(new Request(candidatePath, { method: 'PUT', headers: user('alice') }), readOnly)).status, 503);
+assert.equal((await site.fetch(new Request(path, { headers: user('alice') }), readOnly)).status, 200);
+assert.equal((await site.fetch(new Request(path, { method: 'PUT', headers: user('alice') }), readOnly)).status, 503);
 database.close();
 console.log('Assessment and candidate persistence, migration, retries, stale writes, and account isolation passed.');
 

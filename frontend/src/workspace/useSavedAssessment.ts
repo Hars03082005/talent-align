@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { readAssessmentResult } from './assessmentResult';
 import type { AssessmentResult } from './assessmentResult';
+import { supabaseCandidate, supabaseEnabled } from './supabaseCandidate';
 
 const endpoint = '/api/workspace/assessment';
 const storagePrefix = 'talentalign.workspace.assessment.';
-const hosted = import.meta.env.MODE === 'site';
+const hosted = import.meta.env.MODE === 'site' || supabaseEnabled;
 
 function readCached(key: string) {
   try { return readAssessmentResult(JSON.parse(localStorage.getItem(storagePrefix + key) ?? 'null')); }
@@ -45,7 +46,7 @@ async function sync(account: string, result: AssessmentResult, signal?: AbortSig
   } catch { return null; }
 }
 
-export function useSavedAssessment(legacy: AssessmentResult | null) {
+export function useSavedAssessment(legacy: AssessmentResult | null, supabaseAccount?: string | null) {
   const [account, setAccount] = useState<string | null>(null);
   const [result, setResult] = useState(() => hosted ? null : readCached('browser'));
   const [status, setStatus] = useState<SyncState>(hosted ? 'checking' : 'browser');
@@ -55,17 +56,31 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
     const controller = new AbortController();
     async function load() {
       try {
-        const saved = await accountAssessment({ signal: controller.signal });
+        let saved: AccountAssessment | null;
+        if (supabaseAccount === undefined) {
+          saved = await accountAssessment({ signal: controller.signal });
+        } else if (supabaseAccount && supabaseCandidate) {
+          const { data, error } = await supabaseCandidate.rpc('read_candidate_assessment').abortSignal(controller.signal);
+          if (error || data?.account !== supabaseAccount) throw new Error('Assessment sync is unavailable.');
+          saved = { account: data.account, result: readAssessmentResult(data.result) };
+        } else {
+          saved = null;
+        }
         if (controller.signal.aborted) return;
         if (!saved) {
           setResult(readCached('browser'));
           setStatus('browser');
           return;
         }
-        const local = readCached(saved.account);
+        const cacheKey = (supabaseEnabled ? 'supabase.' : '') + saved.account;
+        const local = readCached(cacheKey);
         setAccount(saved.account);
-        if ((local?.completedAt ?? 0) > (saved.result?.completedAt ?? 0) && local) {
+        if (local && (!saved.result || (local.completedAt ?? 0) > (saved.result.completedAt ?? 0))) {
           setResult(local);
+          if (supabaseEnabled) {
+            setStatus('browser');
+            return;
+          }
           setStatus('saving');
           const updated = await sync(saved.account, local, controller.signal);
           if (controller.signal.aborted) return;
@@ -80,7 +95,7 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
         }
         setResult(saved.result);
         if (saved.result) {
-          cache(saved.account, saved.result);
+          cache(cacheKey, saved.result);
           setStatus('account');
         } else {
           setStatus('browser');
@@ -93,20 +108,35 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
     }
     void load();
     return () => controller.abort();
-  }, []);
+  }, [supabaseAccount]);
 
   async function saveAssessment(next: AssessmentResult) {
-    if (status === 'unavailable' && !account) {
+    if (status === 'unavailable' && !account && !supabaseAccount) {
       setResult(next);
       return;
     }
-    const localSaved = cache(account ?? 'browser', next);
+    const activeAccount = supabaseAccount ?? account;
+    const localSaved = cache(activeAccount ? (supabaseEnabled ? 'supabase.' : '') + activeAccount : 'browser', next);
     setResult(next);
-    setStatus(account ? 'saving' : localSaved ? 'browser' : 'memory');
-    if (!account) return;
-    const updated = await sync(account, next);
-    if (updated?.account === account && updated.result) {
-      cache(account, updated.result);
+    setStatus(activeAccount ? 'saving' : localSaved ? 'browser' : 'memory');
+    if (!activeAccount) return;
+    let updated: AccountAssessment | null;
+    if (supabaseEnabled && supabaseCandidate) {
+      try {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(next)));
+        const attemptKey = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        const { data, error } = await supabaseCandidate.rpc('record_candidate_assessment', {
+          expected_account: activeAccount, attempt_key: attemptKey, result: next,
+        });
+        updated = error || data?.account !== activeAccount ? null : { account: data.account, result: readAssessmentResult(data.result) };
+      } catch {
+        updated = null;
+      }
+    } else {
+      updated = await sync(activeAccount, next);
+    }
+    if (updated?.account === activeAccount && updated.result) {
+      cache((supabaseEnabled ? 'supabase.' : '') + activeAccount, updated.result);
       setResult(updated.result);
       setStatus('account');
     } else {
@@ -120,6 +150,6 @@ export function useSavedAssessment(legacy: AssessmentResult | null) {
     status,
     saveAssessment,
     importAssessment: account && !result && browserResult ? () => saveAssessment(browserResult) : undefined,
-    retryAssessment: account && result && (status === 'browser' || status === 'memory') ? () => saveAssessment(result) : undefined,
+    retryAssessment: (account || supabaseAccount) && result && (status === 'browser' || status === 'memory') ? () => saveAssessment(result) : undefined,
   };
 }

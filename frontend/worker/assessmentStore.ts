@@ -8,6 +8,7 @@ interface Statement {
 
 export interface AssessmentEnv {
   DB?: { prepare(sql: string): Statement };
+  TALENTALIGN_D1_READ_ONLY?: string;
 }
 
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -25,6 +26,7 @@ export async function assessmentStore(request: Request, env: AssessmentEnv) {
 
   try {
     if (request.method === 'PUT') {
+      if (env.TALENTALIGN_D1_READ_ONLY === '1') return reply({ error: 'Legacy assessment storage is read-only.' }, 503);
       if (request.headers.get('x-talentalign-account') !== userId) {
         return reply({ error: 'The signed-in account has changed. Reload before saving.' }, 409);
       }

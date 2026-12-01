@@ -17,6 +17,7 @@ export async function candidateStore(request: Request, env: AssessmentEnv) {
       const row = await select();
       return reply({ account, revision: row?.revision ?? 0, state: row ? JSON.parse(row.state) : emptyCandidateState });
     }
+    if (env.TALENTALIGN_D1_READ_ONLY === '1') return reply({ error: 'Legacy workspace storage is read-only.' }, 503);
     if (request.headers.get('x-talentalign-account') !== account) return reply({ error: 'Account changed.' }, 409);
     const origin = request.headers.get('origin');
     if ((origin && origin !== new URL(request.url).origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
